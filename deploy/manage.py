@@ -1,0 +1,137 @@
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+E = os.environ
+op = sys.argv[1]
+directory = Path.cwd()
+
+
+def running(kind):
+    f = Path("var/" + kind + ".pid")
+    if f.exists():
+        pid = int(f.read_text())
+        p = Path("/proc") / str(pid)
+        try:
+            if (p / "cwd").resolve() == directory and (
+                "asset_service." + kind
+            ).encode() in (p / "cmdline").read_bytes():
+                return pid
+        except FileNotFoundError:
+            pass
+
+
+def stop(kind):
+    pid = running(kind)
+    if pid:
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(200):
+            if not running(kind):
+                return
+            time.sleep(0.1)
+        raise SystemExit(kind + " still running")
+
+
+def start(kind):
+    if running(kind):
+        return
+    common = {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "PYTHONPATH": "src",
+        "OPENBLAS_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    keys = {
+        "WORKER_TOKEN",
+        "WORKER_ID",
+        "MAX_IMAGE_PIXELS",
+        "QUICK_CONCURRENCY",
+        "FINE_CONCURRENCY",
+    }
+    if kind == "api":
+        args = [
+            "uvicorn",
+            "asset_service.api:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            E["API_PORT"],
+            "--no-access-log",
+        ]
+        keys.update(
+            [
+                "API_KEY",
+                "REDIS_URL",
+                "REDIS_PREFIX",
+                "DATABASE_URL",
+                "STORAGE_BACKEND",
+                "MAX_UPLOAD_BYTES",
+                "TARGET_FACES",
+            ]
+        )
+        keys.update(
+            k
+            for k in E
+            if k.startswith(("TOS_", "QUICK_", "FINE_", "TASK_", "DEFAULT_"))
+        )
+    else:
+        args = ["asset_service.worker"]
+        keys.update(
+            [
+                "WORKER_API_URL",
+                "HY3D_INTERNAL_URL",
+                "HY3D_API_TOKEN",
+                "HY3D_REQUEST_TIMEOUT_SECONDS",
+                "TASK_HEARTBEAT_SECONDS",
+            ]
+        )
+    keys.update(
+        k
+        for k in E
+        if k == "ASSET_RUNTIME"
+        or (
+            kind == "api"
+            and k
+            in (
+                "OPS_TOKEN",
+                "CLIENTS_JSON",
+                "NODES_JSON",
+                "ALERT_WEBHOOK",
+                "SERVICE_PROVIDER",
+            )
+        )
+    )
+    env = common | {k: E[k] for k in keys}
+    with open("var/log/" + kind, "ab") as log:
+        p = subprocess.Popen(
+            [sys.executable, "-m", *args],
+            env=env,
+            stdout=log,
+            stderr=log,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    Path("var/" + kind + ".pid").write_text(str(p.pid))
+    time.sleep(2)
+    if p.poll() is not None:
+        raise SystemExit(kind + " startup failed")
+    print(kind, p.pid)
+
+
+if op == "stop":
+    stop("worker")
+    stop("api")
+else:
+    if (int(E["QUICK_CONCURRENCY"]), int(E["FINE_CONCURRENCY"])) != (2, 1):
+        raise SystemExit("invalid capacity")
+    if any(not E.get(k) for k in ("API_KEY", "WORKER_TOKEN", "HY3D_API_TOKEN")):
+        raise SystemExit("missing tokens")
+    if op in ("api", "start"):
+        start("api")
+    if op in ("worker", "start"):
+        start("worker")

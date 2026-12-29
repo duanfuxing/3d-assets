@@ -1,0 +1,46 @@
+// Server-side adapter for Node 22. Never bundle the API key into a public client.
+export class AssetClient {
+  constructor(endpoint, key) {
+    const url = new URL(endpoint)
+    if (url.protocol !== 'https:' && url.hostname !== '127.0.0.1') throw Error('TLS required')
+    this.endpoint = url.origin
+    this.key = key
+  }
+  async request(path, {method='GET', body, idempotencyKey, signal}={}) {
+    const headers = {Authorization: 'Bearer '+this.key}
+    if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey
+    const response = await fetch(this.endpoint+'/v1/'+path,{method,body,headers,redirect:'error',signal})
+    const data = await response.json()
+    if (!response.ok) throw Object.assign(Error(data.code),{status:response.status,requestId:data.request_id})
+    return data
+  }
+  submit(image,{name='道具',height=1,seed=42,mode='quick',idempotencyKey,signal}={}) {
+    const body = new FormData()
+    body.set('image',image,'source')
+    for (const [key,value] of Object.entries({name,height_m:height,seed,mode})) body.set(key,String(value))
+    return this.request('tasks',{method:'POST',body,idempotencyKey,signal})
+  }
+  async wait(id, signal=AbortSignal.timeout(600000)) {
+    for (;;) {
+      const task = await this.request('tasks/'+encodeURIComponent(id),{signal})
+      if (task.state === 'completed') {
+        const asset = await this.request('assets/'+task.asset_id,{signal})
+        const version = asset.versions.find(v=>v.id===task.result.version_id)
+        if (!version) throw Error('missing version')
+        return {assetId:asset.asset_id,versionId:version.id,model:version.urls.model,quality:version.manifest.quality}
+      }
+      if (['failed','cancelled'].includes(task.state)) throw Error(task.error||task.state)
+      await new Promise(resolve=>setTimeout(resolve,1250))
+    }
+  }
+  async progressive(image,replace,options={}) {
+    const {signal=AbortSignal.timeout(600000),idempotencyKey=crypto.randomUUID()}=options
+    const quick=await this.submit(image,{...options,mode:'quick',idempotencyKey,signal})
+    const initial=await this.wait(quick.task_id,signal)
+    await replace(initial)
+    const fine=await this.request('assets/'+initial.assetId+'/refine',{method:'POST',body:'',idempotencyKey:crypto.randomUUID(),signal})
+    const final=await this.wait(fine.task_id,signal)
+    await replace(final)
+    return final
+  }
+}

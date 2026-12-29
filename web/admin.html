@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>3D 资产服务 · 运行监控</title>
+<style>
+body{font:15px system-ui;color:#153247;background:#f3f6fa;max-width:1060px;margin:40px auto;padding:0 18px}article,form,section{border-radius:14px;background:white;padding:18px;border:1px solid #d9e1ec;margin:14px 0}
+h1{font-size:24px}h2{font-size:18px}input,button{font:inherit;padding:10px 16px;border-radius:9px;border:1px solid #cbd3df;max-width:100%;box-sizing:border-box}button{background:#2251bc;color:#fff;cursor:pointer}
+meter{height:20px;width:100%}#warn{color:#a23b19}p{line-height:1.7;overflow-wrap:anywhere}#nodes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px}small{color:#546677}
+</style>
+<h1>3D 资产服务　/　运行监控</h1>
+<form id="login"><input type="password" autocomplete="off" placeholder="管理员密钥" required><button>查看</button></form>
+<p id="warn" role="alert"></p><main hidden><button id="exit">退出</button>　<small id="at"></small><div id="nodes"></div><section><h2>近 24 小时</h2><div id="tasks"></div><div id="cost"></div><small>费用按任务占用槽位时长和节点时价估算，不含空闲、存储和网络费用。</small></section></main>
+<script type="module">
+const $=s=>document.querySelector(s)
+let key='',timer
+async function request(path,method='GET'){
+ const response=await fetch('/ops/'+path,{method,headers:{Authorization:'Bearer '+key}})
+ if(!response.ok)throw Error('访问失败 '+response.status)
+ return response.json()
+}
+function el(parent,tag,text){
+ const node=document.createElement(tag);node.textContent=text;parent.append(node);return node
+}
+async function update(){
+ clearTimeout(timer)
+ try{
+  const r=await request('status')
+  $('#warn').textContent=r.alerts.join(' · ')
+  $('main').hidden=false;$('#login').hidden=true
+  $('#at').textContent='每 10 秒更新　'+new Date().toLocaleTimeString()
+  $('#nodes').replaceChildren()
+  for(const n of r.nodes){
+   const card=el($('#nodes'),'article',''), t=n.telemetry
+   el(card,'h2',n.id+' · '+(n.paused?'暂停领取':n.online&&t.ready?'在线':'不可用'))
+   el(card,'p',(t.gpu||'等待上报')+'　快速 ×'+n.quick+'　精细 ×'+n.fine)
+   const meter=el(card,'meter','');meter.max=t.total_mib||1;meter.value=t.used_mib||0
+   el(card,'p','显存 '+(t.used_mib||0)+' / '+(t.total_mib||0)+' MiB　利用率 '+(t.utilization_pct||0)+'%　温度 '+(t.temperature_c||0)+'°C')
+   el(card,'button',n.paused?'恢复领取':'暂停领取').onclick=async()=>{
+    try{await request('nodes/'+n.id+'?paused='+!n.paused,'POST');await update()}catch(e){$('#warn').textContent=e.message}
+   }
+  }
+  $('#tasks').replaceChildren();$('#cost').replaceChildren()
+  for(const t of r.tasks_24h)el($('#tasks'),'p',t.mode+' · '+t.state+'　'+t.n+' 件')
+  for(const u of r.usage_24h)el($('#cost'),'p',u.node+'　共执行 '+u.attempts+' 次，累计 '+Math.round(u.seconds)+' 槽位秒，估算费用 '+u.slot_cost_estimate)
+ }catch(e){$('#warn').textContent=e.message}
+ if(!$('main').hidden)timer=setTimeout(update,10000)
+}
+$('#login').onsubmit=e=>{e.preventDefault();key=$('input').value.trim();$('input').value='';update()}
+$('#exit').onclick=()=>location.reload()
+</script></html>

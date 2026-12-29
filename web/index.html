@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>妙笔 · 3D 道具库</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;background:#f4f5f7;color:#172336;font:14px system-ui;max-width:1500px;padding:0 clamp(12px,3vw,44px)}
+header,.row,nav,article{display:flex;gap:10px;align-items:center;flex-wrap:wrap}header{justify-content:space-between;padding:14px 0}
+h1,h2,p{margin:0}h1{font-size:20px;letter-spacing:.5px}h2{font-size:16px}label,small,#queue,#info{color:#5b687a;line-height:1.8}
+main{display:grid;grid-template-columns:minmax(260px,310px) minmax(0,1fr);gap:16px;margin-bottom:24px}
+section,aside,#access{background:white;border:1px solid #dde2e9;padding:18px;border-radius:16px;min-width:0}
+#access{max-width:440px;margin:12vh auto;display:grid;gap:16px;padding:26px}
+form,aside,section{display:grid;align-content:start;gap:13px}
+input,select,button,a{font:inherit;border:1px solid #d9e0ea;background:white;border-radius:9px;padding:9px 12px;color:inherit;max-width:100%;min-width:0}
+input,select{width:100%}button,a{cursor:pointer;text-decoration:none}
+button:hover,a:hover{border-color:#3156dc}button:disabled{opacity:.6;cursor:wait}
+.blue,button.active{background:#274ac3;color:white;border-color:transparent}
+#file{border:dashed 1px #98a8c2;background:#f5f8ff;padding:18px 8px}
+.row>*{flex:1;min-width:0}nav{justify-content:space-between}
+model-viewer{width:100%;height:clamp(320px,51vh,620px);border-radius:12px;background:radial-gradient(#fff,#dae1ea);--progress-bar-color:#4262eb}
+#strip{width:100%;max-height:180px;object-fit:contain}#msg{color:#a33822;overflow-wrap:anywhere;margin-bottom:8px}
+#history{max-height:415px;overflow:auto;display:grid;gap:6px}#history button{text-align:left;overflow-wrap:anywhere;background:#f6f7f9}
+[hidden]{display:none!important}#title{overflow-wrap:anywhere}
+@media(max-width:740px){main{display:flex;flex-direction:column}aside{display:contents}form,#panel{background:white;padding:14px;border-radius:12px}#panel{order:3}section{padding:12px}}
+summary{cursor:pointer;font-size:16px;font-weight:650;margin:8px 0}#assets{display:grid;gap:5px;margin:8px 0;max-height:220px;overflow:auto}#assets button{overflow-wrap:anywhere;text-align:left}#remove{color:#a43729}#edit{display:flex;gap:8px;flex-wrap:wrap}#edit input{flex:1 1 135px;min-width:0}
+</style>
+<script type="module" src="/viewer.js"></script>
+<header><h1>妙笔　/　3D 道具库</h1><span id="queue"></span><button hidden id="logout">退出</button></header>
+<p style="margin:0 0 12px;font-size:13px"><strong id="provider">服务提供方</strong>　腾讯与本服务无关联，未赞助或背书。　<a target="_blank" rel="noopener" style="padding:2px 6px" href="/licenses/2">2.0 许可</a> <a target="_blank" rel="noopener" style="padding:2px 6px" href="/licenses/2.1">2.1 许可</a></p>
+<p id="msg" role="alert"></p>
+<form id="access"><h2>连接道具服务</h2><label>访问密钥<input id="token" type="password" required autocomplete="off"></label><button class="blue">进入工作台</button><small>密钥仅在当前页面使用，刷新后重新输入。</small></form>
+<main hidden id="desk">
+<aside>
+<form id="upload">
+<h2>图片生成白模</h2>
+<input id="file" multiple name="image" type="file" accept="image/png,image/jpeg,image/webp" required>
+<small>可多选，PNG、JPEG 或 WebP，每张最大 10 MiB。建议使用单件、背景简单的道具。</small>
+<label>道具名称<input name="name" value="新道具" maxlength="100" required></label>
+<label>生成模式<select name="mode"><option value="quick">快速 · 2mini Turbo · 5 步</option><option value="fine">精细 · 2.1 · 15 步</option></select></label>
+<div class="row"><label>高度（米）<input type="number" name="height_m" min=".01" max="100" step=".01" value="1" required></label><label>种子<input name="seed" type="number" value="42" min="0" max="2147483647" required></label></div>
+<small>生成的模型、预览和元数据可通过链接公开读取。</small>
+<button class="blue" id="generate">提交生成</button>
+</form>
+<div id="panel"><details open><summary>资产库</summary><div class="row"><input type="search" id="search" placeholder="按名称搜索"><button id="find">查找</button></div><div id="assets"></div><button hidden id="more">下一页</button></details><br><nav><h2>最近任务</h2><button id="refresh">刷新</button></nav><br><div id="history"></div></div>
+</aside>
+<section>
+<nav><h2 id="title">模型预览</h2><article id="versions"></article></nav>
+<nav><span id="taskStatus">提交图片，或从最近任务打开道具</span><article><button hidden id="cancel">取消任务</button><button hidden id="retry">重试</button></article></nav>
+<model-viewer id="viewer" alt="道具白模" camera-controls shadow-intensity=".55" exposure="1.22" environment-image="neutral" interaction-prompt="none"></model-viewer>
+<nav><span id="info">拖动旋转 · 滚轮缩放</span><article><button hidden id="refine" class="blue">生成精细版</button><a id="save" hidden>下载 GLB</a></article></nav>
+<img hidden id="strip" alt="四个方向的预览">
+<article id="links"></article>
+<form id="edit" hidden><input id="assetName" aria-label="名称" maxlength="100" required><input id="tags" aria-label="标签" placeholder="标签，逗号分隔"><button>保存</button><button id="remove" type="button">删除资产</button></form>
+</section>
+</main>
+<script type="module">
+const $=id=>document.getElementById(id)
+fetch('/provider').then(r=>r.json()).then(r=>$('provider').textContent='服务提供方　'+r.name).catch(()=>{})
+const labels={quick:'快速',fine:'精细',queued:'排队中',leased:'已领取',preprocessing:'预处理',generating:'生成中',postprocessing:'模型质检',uploading:'保存中',completed:'已完成',failed:'失败',cancel_requested:'等待取消',cancelled:'已取消',retry_wait:'等待重试'}
+let key='',selected='',timer,blob,versionId=''
+async function api(path,method='GET',body){
+ const res=await fetch('/v1/'+path,{method,body,headers:{...(method==='PATCH'?{'Content-Type':'application/json'}:{}),Authorization:'Bearer '+key}})
+ if(!res.ok)throw Error(res.status===401?'密钥无效，请重新输入':(await res.json()).code||'请求失败')
+ return path.endsWith('.glb')?res.blob():res.json()
+}
+function error(e){$('msg').textContent=e.message}
+function action(id,fn,evt='onclick'){
+ $(id)[evt]=async e=>{e.preventDefault();$('msg').textContent='';const b=e.submitter||$(id);b.disabled=true
+ try{await fn()}catch(e){error(e)}finally{b.disabled=false}}
+}
+function button(parent,text,fn,active=false){
+ const b=document.createElement('button');b.textContent=text;b.classList.toggle('active',active)
+ b.onclick=()=>fn().catch(error);$(parent).append(b)
+}
+async function historyList(){
+ const [tasks,queue]=await Promise.all([api('tasks'),api('queue')])
+ const pending=queue.counts.filter(c=>['queued','retry_wait'].includes(c.state)).reduce((s,x)=>s+x.n,0)
+ $('queue').textContent=(queue.workers?'节点在线':'节点离线')+'　快速 ×'+queue.capacity.quick+'　精细 ×'+queue.capacity.fine+'　等待 '+pending
+ $('history').replaceChildren()
+ for(const t of tasks.items)button('history',labels[t.mode]+' · '+labels[t.state]+'　'+(t.name||t.id.slice(0,8)),()=>openTask(t.id))
+ await library()
+ return tasks.items
+}
+async function show(a,v){
+ active=a.asset_id
+ $('edit').hidden=false;$('assetName').value=a.name;$('tags').value=a.tags.join(', ')
+ $('title').textContent=a.name+' · '+labels[v.mode]+'版'
+ $('versions').replaceChildren()
+ for(const x of a.versions)button('versions',labels[x.mode]+'版',()=>show(a,x),x.id===v.id)
+ $('refine').hidden=a.versions.some(x=>x.mode==='fine')
+ const id=versionId=v.id
+ const file=await api('assets/'+a.asset_id+'/versions/'+v.id+'/model.glb')
+ if(id!==versionId)return
+ if(blob)URL.revokeObjectURL(blob)
+ blob=URL.createObjectURL(file);$('viewer').src=blob
+ $('save').href=blob;$('save').download=v.mode+'-'+v.id+'.glb';$('save').hidden=false
+ const q=v.manifest.quality
+ $('info').textContent=q.faces+' 面　'+q.size_m.map(n=>n.toFixed(3)).join(' × ')+' 米'+(!q.watertight?'　网格未封闭':'')+(q.components>1?'　多个连通块':'')
+ $('strip').src=v.urls.views;$('strip').hidden=false
+ $('links').replaceChildren()
+ for(const [k,label] of Object.entries({model:'模型直链',thumbnail:'缩略图',views:'四视图',metadata:'元数据'})){
+ const link=document.createElement('a');link.href=v.urls[k];link.target='_blank';link.rel='noopener noreferrer';link.textContent=label;$('links').append(link)}
+}
+async function openTask(id){
+ $('msg').textContent=''
+ active='';$('edit').hidden=true
+ clearTimeout(timer);selected=id;versionId='';location.hash=id
+ $('links').replaceChildren();$('versions').replaceChildren();$('title').textContent='模型预览';$('info').textContent=''
+ for(const el of ['cancel','retry','save','refine','strip'])$(el).hidden=true
+ $('viewer').removeAttribute('src');if(blob){URL.revokeObjectURL(blob);blob=''}
+ async function poll(){
+  if(selected!==id)return
+  try{
+   const t=await api('tasks/'+id)
+   if(selected!==id)return
+   const done=['failed','completed','cancelled'].includes(t.state)
+   $('taskStatus').textContent=labels[t.mode]+' · '+labels[t.state]+(t.ahead!=null?'　前面 '+t.ahead+' 件':'')+(t.error?'　'+t.error:'')
+   $('cancel').hidden=done||t.state==='cancel_requested';$('retry').hidden=!['failed','cancelled'].includes(t.state)
+   if(!done){timer=setTimeout(poll,1350);return}
+   const a=await api('assets/'+t.asset_id)
+   if(selected!==id)return
+   if(a.versions.length)await show(a,a.versions.find(v=>v.id===t.result?.version_id)||a.versions[0])
+   await historyList()
+  }catch(e){error(e);if(selected===id&&e.message!=='not_found')timer=setTimeout(poll,4000)}
+ }
+ await poll()
+}
+async function run(t){await historyList();await openTask(t.task_id)}
+action('access',async()=>{
+ key=$('token').value.trim()
+ const tasks=await historyList()
+ $('token').value='';$('desk').hidden=false;$('access').hidden=true;$('logout').hidden=false
+ const hash=location.hash.slice(1)
+ if(/^[a-f0-9]{32}$/.test(hash))await openTask(hash)
+ else if(tasks.length)await openTask(tasks[0].id)
+},'onsubmit')
+let active='',next=''
+async function library(cursor=''){
+ const page=await api('assets?q='+encodeURIComponent($('search').value)+'&limit=12&cursor='+cursor)
+ if(!cursor)$('assets').replaceChildren()
+ for(const x of page.items){
+  if(!x.preferred)continue
+  button('assets',x.name+(x.tags.length?' · '+x.tags.join(' / '):''),async()=>{
+   const a=await api('assets/'+x.id)
+   await openTask(a.versions.find(v=>v.id===a.preferred).task)
+  })
+ }
+ next=page.next;$('more').hidden=!next
+}
+action('find',()=>library())
+action('more',()=>library(next))
+action('edit',async()=>{
+ const a=await api('assets/'+active,'PATCH',JSON.stringify({name:$('assetName').value,tags:$('tags').value.split(/[,，]/).map(s=>s.trim()).filter(Boolean)}))
+ await show(a,a.versions.find(v=>v.id===versionId)||a.versions[0]);await historyList()
+},'onsubmit')
+action('remove',async()=>{
+ const asset=active
+ if(!asset||!confirm('确认删除该资产、输入和全部版本？删除后将无法恢复。'))return
+ await api('assets/'+asset,'DELETE');clearTimeout(timer);selected='';versionId='';active=''
+ location.hash='';$('viewer').removeAttribute('src')
+ for(const k of ['strip','save','refine','edit','retry','cancel'])$(k).hidden=true
+ for(const k of ['info','links','versions'])$(k).replaceChildren()
+ $('title').textContent='模型预览';$('taskStatus').textContent='已删除';await historyList()
+})
+action('upload',async()=>{
+ const images=Array.from($('file').files)
+ const base=new FormData($('upload'))
+ const failed=[]
+ let last
+ for(const [i,file] of images.entries()){
+  $('generate').textContent='提交 '+(i+1)+' / '+images.length
+  base.set('image',file)
+  if(images.length>1)base.set('name',file.name.replace(/\.[^.]+$/,'').slice(0,100)||'道具')
+  try{last=await api('tasks','POST',base)}catch(e){failed.push(file.name+' '+e.message)}
+ }
+ $('generate').textContent='提交生成'
+ if(last)await run(last)
+ if(failed.length)$('msg').textContent='提交失败　'+failed.join('、')
+},'onsubmit')
+action('refine',async()=>{const t=await api('tasks/'+selected);await run(await api('assets/'+t.asset_id+'/refine','POST'))})
+action('retry',async()=>run(await api('tasks/'+selected+'/retry','POST')))
+action('cancel',async()=>{await api('tasks/'+selected+'/cancel','POST');await openTask(selected)})
+action('refresh',historyList)
+action('logout',()=>location.reload())
+</script>
+</html>
