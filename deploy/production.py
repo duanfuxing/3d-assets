@@ -109,10 +109,24 @@ def prepared(role):
         expected = "8367184a607fbe07a78b650c0d359e5ebbd96f7e2b22f95f761f559b63430386"
     elif role == "worker":
         require("WORKER_API_URL", "WORKER_TOKEN")
+        if not E.get("HY3D_ENGINE_ROOT") and not E.get("HY3D_INTERNAL_URL"):
+            E["HY3D_ENGINE_ROOT"] = str(ROOT / "var/engine")
         if not E.get("HY3D_ENGINE_ROOT"):
             require("HY3D_INTERNAL_URL", "HY3D_API_TOKEN")
         elif not (Path(E["HY3D_ENGINE_ROOT"]) / "engine.py").is_file():
-            raise SystemExit("missing GPU bundle")
+            from asset_service.weights import select, verify
+
+            for mode, code in [
+                ("quick", "2/hy3dgen/shapegen"),
+                ("fine", "2.1/hy3dshape/hy3dshape"),
+            ]:
+                if int(E[mode.upper() + "_CONCURRENCY"]) > 0:
+                    if not (runtime / "hunyuan" / code / "pipelines.py").is_file():
+                        raise SystemExit(
+                            "missing inference code, run deploy/prepare_engine.py"
+                        )
+                    if "--check" in sys.argv:
+                        verify(Path(E["HY3D_ENGINE_ROOT"]) / "models", select(mode))
         if (
             not 0 <= int(E["QUICK_CONCURRENCY"]) <= 2
             or not 0 <= int(E["FINE_CONCURRENCY"]) <= 1

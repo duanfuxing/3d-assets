@@ -47,9 +47,12 @@ for f in sorted(Path("var").glob("benchmark-*.jsonl"))[-1:]:
             len(group),
             *(
                 round(
-                    statistics.median(r.get(l, r["stages"].get(l, 0)) for r in group), 2
+                    statistics.median(
+                        r.get(label, r["stages"].get(label, 0)) for r in group
+                    ),
+                    2,
                 )
-                for l in labels
+                for label in labels
             ),
         )
     for r in rows[-5:]:

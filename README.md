@@ -34,4 +34,4 @@ python3 scripts/remote.py tunnel
 
 ## 仓库边界
 
-Git 仅含源码、文档和无密钥的 .env.example。完整应用包在授权部署环境生成，包含预览组件和分割模型。私有 GPU 包另行管理。上线前应核对所用模型及第三方组件许可。禁止将真实 .env、证书、模型权重、用户素材、日志和数据库备份纳入 Git。
+Git 仅含源码、文档和无密钥的 .env.example。完整应用包在授权部署环境生成，包含预览组件和分割模型。原生 Worker 运行 `NATIVE_ENGINE=1 bash deploy/install.sh worker` 时，从腾讯官方 ModelScope 仓库下载 2mini Turbo 与 2.1 几何权重，共约 11.6 GB。支持分档下载、断点续传与 SHA-256 校验，无需自行上传权重。详见[原生部署](docs/06-生产部署.md#原生-worker-从魔搭下载)。上线前应核对所用模型及第三方组件许可。禁止将真实 .env、证书、模型权重、用户素材、日志和数据库备份纳入 Git。

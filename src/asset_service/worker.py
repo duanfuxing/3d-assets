@@ -197,6 +197,10 @@ def telemetry():
 
 def initialize_engine(folder):
     root = Path(folder).resolve()
+    if not (root / "engine.py").exists():
+        from .native import Engine as LocalEngine
+
+        return LocalEngine(root)
     before = Path.cwd()
     sys.path.insert(0, str(root))
     try:

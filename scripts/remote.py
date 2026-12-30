@@ -180,6 +180,7 @@ elif op in (
         "WORKER_API_URL",
         "HY3D_API_TOKEN",
         "HY3D_INTERNAL_URL",
+        "HY3D_ENGINE_ROOT",
         "HY3D_REQUEST_TIMEOUT_SECONDS",
         "TASK_QUEUE_LIMIT",
         "TASK_LEASE_SECONDS",

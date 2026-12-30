@@ -12,6 +12,8 @@ def digest(p):
 
 
 def build():
+    from prepare_engine import sources
+
     os.umask(0o077)
     paths = []
     for root in ("deploy", "scripts", "web", "src", "tests", "docs"):
@@ -37,6 +39,10 @@ def build():
         p = Path("var/runtime-assets") / name
         if p.is_symlink() or not p.is_file():
             raise ValueError("runtime not prepared")
+        paths.append(p)
+    for p in sources(Path("var/runtime-assets/hunyuan")):
+        if p.is_symlink() or not p.is_file():
+            raise ValueError("run deploy/prepare_engine.py first")
         paths.append(p)
     dest = Path("var/releases")
     dest.mkdir(exist_ok=True)

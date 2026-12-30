@@ -58,8 +58,8 @@ def launch(role, env):
                 p.wait(15)
 
 
-def eventually(fn):
-    for _ in range(80):
+def eventually(fn, attempts=80):
+    for _ in range(attempts):
         try:
             if fn():
                 return
@@ -125,8 +125,14 @@ try:
             PATH=E["PATH"],
             WORKER_API_URL=base,
             WORKER_TOKEN=node,
-            HY3D_API_TOKEN=E["HY3D_API_TOKEN"],
-            HY3D_INTERNAL_URL=E["HY3D_INTERNAL_URL"],
+            **(
+                {"HY3D_ENGINE_ROOT": str(Path(E["HY3D_ENGINE_ROOT"]).resolve())}
+                if E.get("HY3D_ENGINE_ROOT")
+                else {
+                    "HY3D_API_TOKEN": E["HY3D_API_TOKEN"],
+                    "HY3D_INTERNAL_URL": E["HY3D_INTERNAL_URL"],
+                }
+            ),
             REQUESTS_CA_BUNDLE=str(cert),
             QUICK_CONCURRENCY="1",
         )
@@ -172,7 +178,8 @@ try:
                 eventually(
                     lambda: call("/ops/status", operator)["nodes"][0]["telemetry"].get(
                         "ready"
-                    )
+                    ),
+                    attempts=360,
                 )
                 call("/ops/nodes/gpua?paused=true", operator, "POST")
                 t = call(

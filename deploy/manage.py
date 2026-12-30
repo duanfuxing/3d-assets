@@ -81,11 +81,13 @@ def start(kind):
         )
     else:
         args = ["asset_service.worker"]
+        if E.get("HY3D_ENGINE_ROOT"):
+            keys.add("HY3D_ENGINE_ROOT")
+        else:
+            keys.update(("HY3D_INTERNAL_URL", "HY3D_API_TOKEN"))
         keys.update(
             [
                 "WORKER_API_URL",
-                "HY3D_INTERNAL_URL",
-                "HY3D_API_TOKEN",
                 "HY3D_REQUEST_TIMEOUT_SECONDS",
                 "TASK_HEARTBEAT_SECONDS",
             ]
@@ -129,7 +131,11 @@ if op == "stop":
 else:
     if (int(E["QUICK_CONCURRENCY"]), int(E["FINE_CONCURRENCY"])) != (2, 1):
         raise SystemExit("invalid capacity")
-    if any(not E.get(k) for k in ("API_KEY", "WORKER_TOKEN", "HY3D_API_TOKEN")):
+    if (
+        not E.get("API_KEY")
+        or not E.get("WORKER_TOKEN")
+        or not (E.get("HY3D_ENGINE_ROOT") or E.get("HY3D_API_TOKEN"))
+    ):
         raise SystemExit("missing tokens")
     if op in ("api", "start"):
         start("api")
