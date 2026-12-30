@@ -48,7 +48,7 @@ def prepared(role):
         FINE_RESOLUTION="256",
         MAX_UPLOAD_BYTES="10485760",
         MAX_IMAGE_PIXELS="16000000",
-        TARGET_FACES="8000",
+        GEOMETRY_PROFILE="full",
         STORAGE_BACKEND="tos",
         TOS_PREFIX="3d-assets/",
         ASSET_RUNTIME="var/runtime-assets",
@@ -172,7 +172,7 @@ def child_env(role):
             "SERVICE_PROVIDER",
             "ALERT_WEBHOOK",
             "STORAGE_BACKEND",
-            "TARGET_FACES",
+            "GEOMETRY_PROFILE",
             "MAX_IMAGE_PIXELS",
             "MAX_UPLOAD_BYTES",
         }

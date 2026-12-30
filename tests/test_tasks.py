@@ -369,3 +369,60 @@ def test_hooks_and_quota(monkeypatch):
         c.execute("UPDATE deliveries SET due=now()")
     assert ops.deliver() and not ops.deliver()
     assert len(calls) == 2 and calls[0] == calls[1]
+
+
+def test_upgrade_mode_constraint_and_history():
+    old = new()
+    with d.db() as c:
+        c.execute("ALTER TABLE tasks DROP CONSTRAINT tasks_geometry_mode")
+        c.execute(
+            "ALTER TABLE tasks ADD CONSTRAINT tasks_mode_check CHECK(mode IN ('quick','fine'))"
+        )
+    d.migrate()
+    d.migrate()
+    with d.db() as c:
+        assert d.owned(c, "tasks", "main", old)["mode"] == "quick"
+    t = d.submit("main", "hd", {"mode": "hd"}, "1", lambda _: "original")[0]
+    assert t["mode"] == "hd"
+
+
+def test_shared_lane_capability_and_fair_claim(monkeypatch):
+    from asset_service.geometry import FULL_PIPELINE
+
+    monkeypatch.setenv("FINE_CONCURRENCY", "1")
+
+    def add(mode):
+        return d.submit(
+            "main",
+            mode,
+            {"mode": mode, "pipeline": FULL_PIPELINE},
+            "same",
+            lambda _: "original",
+        )[0]
+
+    hd, fine = add("hd"), add("fine")
+    assert d.channel("hd") == d.channel("fine") != d.channel("quick")
+    assert d.claim("fine", "node", full_mesh=False) is None
+    t = d.claim("fine", "node")
+    assert t["id"] == hd["id"]
+    assert d.claim("fine", "node") is None and d.claim("hd", "node") is None
+    assert d.claim("fine", "other")["id"] == fine["id"]
+
+
+def test_pipeline_cache_separation():
+    from asset_service.geometry import FULL_PIPELINE, LEGACY_PIPELINE
+
+    def add(pipeline):
+        return d.submit(
+            "main",
+            "",
+            {"mode": "fine", "pipeline": pipeline},
+            "same",
+            lambda _: "original",
+        )
+
+    old, _ = add(LEGACY_PIPELINE)
+    full, reused = add(FULL_PIPELINE)
+    assert not reused and old["id"] != full["id"]
+    assert add(FULL_PIPELINE)[1]
+    assert d.claim("fine", "compat", full_mesh=False)["id"] == old["id"]

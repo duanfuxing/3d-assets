@@ -5,7 +5,9 @@ from functools import lru_cache
 
 import numpy as np
 import trimesh
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageOps
+
+from .geometry import MAX_MODEL_BYTES, MAX_TRIANGLES
 
 
 def inspect_image(data):
@@ -69,37 +71,77 @@ def foreground(image):
 
 
 def render(mesh, angle, size):
+    # Orthographic z-buffer. Bound temporary storage even for million-face assets.
     a, b = math.radians(angle), math.radians(13)
-    x, y, z = mesh.vertices.T
-    v = np.array(
-        [math.cos(a) * x + math.sin(a) * z, y, math.cos(a) * z - math.sin(a) * x]
-    )
-    v[1], v[2] = (
-        math.cos(b) * v[1] - math.sin(b) * v[2],
-        math.sin(b) * v[1] + math.cos(b) * v[2],
-    )
-    v = v.T
+    sa, ca, sb, cb = math.sin(a), math.cos(a), math.sin(b), math.cos(b)
+    rotation = np.array([[ca, 0, sa], [sb * sa, cb, -sb * ca], [-cb * sa, sb, cb * ca]])
+    v = mesh.vertices @ rotation.T
     v -= (v.max(0) + v.min(0)) / 2
     v *= size * 1.65 / max(np.ptp(v[:, 0]), np.ptp(v[:, 1]))
     v[:, 1] *= -1
     v[:, :2] += size
-    t = v[mesh.faces]
-    normal = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
-    normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-12)
-    normal[normal[:, 2] > 0] *= -1
-    colors = np.clip(164 + 71 * (normal @ [0.4, 0.6, -0.65]), 100, 245).astype(int)
-    out = Image.new("RGB", (size * 2, size * 2), (232, 237, 243))
-    draw = ImageDraw.Draw(out)
-    for i in np.argsort(t[:, :, 2].mean(1)):
-        light = int(colors[i])
-        draw.polygon(t[i, :, :2].flatten().tolist(), fill=(light, light + 2, light + 5))
-    return out.resize((size, size), Image.Resampling.LANCZOS)
+    normals = mesh.vertex_normals @ rotation.T
+    normals[normals[:, 2] < 0] *= -1
+    light = np.clip(164 + 71 * (normals @ [0.4, 0.6, 0.65]), 100, 245).astype(
+        np.float32
+    )
+    v = v.astype(np.float32)
+    width = size * 2
+    depth = np.full(width * width, -np.inf, np.float32)
+    intensity = np.zeros(width * width, np.uint8)
+    for start in range(0, len(mesh.faces), 65536):
+        ids = mesh.faces[start : start + 65536]
+        tri = v[ids]
+        lo = np.ceil(tri[:, :, :2].min(axis=1)).astype(np.int32)
+        span = np.floor(tri[:, :, :2].max(axis=1)).astype(np.int32) - lo + 1
+        counts = span[:, 0] * span[:, 1]
+        ends = counts.cumsum()
+        first = base = 0
+        while first < len(ids):
+            last = max(first + 1, int(ends.searchsorted(base + 900000, side="right")))
+            idx = np.repeat(np.arange(first, last), counts[first:last])
+            # Number the pixel candidates within each projected bounding box.
+            local = np.arange(base, ends[last - 1]) - (ends[idx] - counts[idx])
+            first, base = last, ends[last - 1]
+            if not len(idx):
+                continue
+            dy, dx = np.divmod(local, span[idx, 0])
+            x = (lo[idx, 0] + dx).astype(np.int32)
+            y = (lo[idx, 1] + dy).astype(np.int32)
+            p, q, r = tri[idx].transpose(1, 0, 2)
+            u = q - p
+            w = r - p
+            det = u[:, 0] * w[:, 1] - u[:, 1] * w[:, 0]
+            ox = x.astype(np.float32) - p[:, 0]
+            oy = y.astype(np.float32) - p[:, 1]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                s = (ox * w[:, 1] - oy * w[:, 0]) / det
+                t = (u[:, 0] * oy - u[:, 1] * ox) / det
+                valid = (s >= 0) & (t >= 0) & (s + t <= 1) & (det != 0)
+            pix = y[valid] * width + x[valid]
+            s, t = s[valid], t[valid]
+            z = p[valid, 2] + s * u[valid, 2] + t * w[valid, 2]
+            np.maximum.at(depth, pix, z)
+            front = z == depth[pix]
+            i, j, k = ids[idx[valid][front]].T
+            s, t = s[front], t[front]
+            intensity[pix[front]] = light[i] * (1 - s - t) + light[j] * s + light[k] * t
+    colors = np.full((width * width, 3), (232, 237, 243), dtype=np.uint8)
+    hit = intensity > 0
+    colors[hit] = intensity[hit, None] + np.array([0, 2, 5], np.uint8)
+    return Image.fromarray(colors.reshape(width, width, 3)).resize(
+        (size, size), Image.Resampling.LANCZOS
+    )
 
 
 def inspect_glb(data, height):
     import json
 
-    if data[:4] != b"glTF" or len(data) != int.from_bytes(data[8:12], "little"):
+    if (
+        len(data) > MAX_MODEL_BYTES
+        or data[:4] != b"glTF"
+        or len(data) != int.from_bytes(data[8:12], "little")
+    ):
         raise ValueError("glb_header")
     header = json.loads(data[20 : 20 + int.from_bytes(data[12:16], "little")])
     if any("uri" in x for x in header["buffers"] + header.get("images", [])):
@@ -113,9 +155,17 @@ def inspect_glb(data, height):
     color = mat.get("pbrMetallicRoughness", {}).get("baseColorFactor", [1, 1, 1, 1])
     if not mat.get("doubleSided") or not all(0.75 <= v <= 1 for v in color):
         raise ValueError("material_color")
+    if (
+        len(header["meshes"][0]["primitives"]) != 1
+        or sum("mesh" in node for node in header.get("nodes", [])) != 1
+        or prim.get("mode", 4) != 4
+    ):
+        raise ValueError("single triangle mesh required")
+    if header["accessors"][prim["indices"]]["count"] > MAX_TRIANGLES * 3:
+        raise ValueError("mesh too large")
     mesh = trimesh.load(io.BytesIO(data), file_type="glb", force="mesh", process=False)
     if (
-        not 20 <= len(mesh.faces) <= 8400
+        not 20 <= len(mesh.faces) <= MAX_TRIANGLES
         or not np.isfinite(mesh.vertices).all()
         or mesh.extents.min() <= 0
     ):
@@ -153,6 +203,8 @@ def inspect_glb(data, height):
         raise ValueError("dimensions")
     meta = {
         "faces": len(mesh.faces),
+        "vertices": len(mesh.vertices),
+        "bytes": len(data),
         "size_m": mesh.extents.tolist(),
         "watertight": bool(mesh.is_watertight),
         "components": int(mesh.body_count),

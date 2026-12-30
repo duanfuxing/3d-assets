@@ -108,7 +108,10 @@ try:
             if k.startswith("TOS_")
             or k in ("DATABASE_URL", "REDIS_URL", "PATH", "LANG")
         }
+        root = E.get("HY3D_ENGINE_ROOT")
+        full = bool(root and not (Path(root) / "engine.py").is_file())
         api.update(
+            GEOMETRY_PROFILE="full" if full else "legacy",
             API_PORT="17109",
             SERVICE_PROVIDER="演练环境",
             TLS_KEY=str(private),
@@ -155,6 +158,9 @@ try:
 
         with launch("api", api) as parent:
             eventually(ready)
+            assert [m["mode"] for m in call("/v1/models")] == (
+                ["quick", "fine", "hd"] if full else ["quick", "fine"]
+            )
             assert call("/provider")["name"] == "演练环境"
             call("/licenses/2.1")
             call("/ops/status", one, code=401)
@@ -202,7 +208,69 @@ try:
                 time.sleep(2)
                 assert call(path)["state"] == "queued"
                 call("/ops/nodes/gpua?paused=false", operator, "POST")
-                eventually(lambda: call(path)["state"] == "completed")
+
+                def completed(url):
+                    task = call(url)
+                    assert task["state"] not in ("failed", "cancelled"), (
+                        task["mode"],
+                        task["error"],
+                    )
+                    return task["state"] == "completed"
+
+                eventually(lambda: completed(path), attempts=240)
+                if full:
+
+                    def verify_version(mode, version):
+                        from asset_service.images import inspect_glb
+
+                        m = version["manifest"]
+                        assert m["config"]["faces"] is None
+                        assert (
+                            m["config"]["resolution"]
+                            == {"quick": 128, "fine": 256, "hd": 384}[mode]
+                        )
+                        assert version["mode"] == mode
+                        model = version["urls"]["model"]
+                        assert "/3d-assets/" in model
+                        resp = requests.get(model, timeout=80)
+                        resp.raise_for_status()
+                        assert d.digest(resp.content) == m["files"]["model"]["sha256"]
+                        auth_file = requests.get(
+                            base + asset + "/versions/" + version["id"] + "/model.glb",
+                            headers={"Authorization": "Bearer " + one},
+                            verify=str(cert),
+                            timeout=90,
+                        )
+                        assert auth_file.content == resp.content
+                        mesh, meta = inspect_glb(resp.content, m["config"]["height_m"])
+                        assert len(mesh.faces) > 8400 and meta == m["quality"]
+                        for kind in ("thumbnail", "views", "metadata"):
+                            body = requests.get(
+                                version["urls"][kind], timeout=30
+                            ).content
+                            assert d.digest(body) == m["files"][kind]["sha256"]
+                            if kind == "metadata":
+                                assert json.loads(body)["quality"] == meta
+                            else:
+                                assert body[8:12] == b"WEBP"
+                        print("verified", mode, len(resp.content), meta, flush=True)
+
+                    verify_version("quick", call(asset)["versions"][0])
+                    for mode in ["hd", "fine"]:
+                        url = asset + "/refine" + ("?mode=hd" if mode == "hd" else "")
+                        submitted = call(url, method="POST", code=202)
+                        assert submitted["asset_id"] == t["asset_id"]
+                        eventually(
+                            lambda: completed(submitted["status_url"]), attempts=360
+                        )
+                        v = call(asset)["versions"][0]
+                        verify_version(mode, v)
+                        assert call(url, method="POST")["reused"]
+                        if mode == "hd":
+                            preferred = v["id"]
+                    assert call(asset)["preferred"] == preferred
+                    assert len(call(asset)["versions"]) == 3
+                    assert call("/v1/tasks?mode=hd")["items"][0]["mode"] == "hd"
                 item = call(
                     asset, method="PATCH", json={"name": "演练", "tags": ["桌椅"]}
                 )
@@ -210,7 +278,7 @@ try:
                 assert call("/v1/assets?q=演练")["items"][0]["id"] == t["asset_id"]
                 assert (
                     requests.get(
-                        item["versions"][0]["urls"]["model"], timeout=15
+                        item["versions"][0]["urls"]["model"], timeout=60
                     ).content[:4]
                     == b"glTF"
                 )

@@ -36,7 +36,9 @@ def check():
         requests.post(base + "/internal/claim?mode=quick", timeout=5).status_code == 401
     )
     assert req("health")["ready"]
-    assert len(req("models")) == 2 and req("queue")["workers"] == 1
+    assert {m["mode"] for m in req("models")} == set(
+        req("queue")["mode_lanes"]
+    ) and req("queue")["workers"] >= 1
     print(
         "API ready",
         req("queue")["capacity"],

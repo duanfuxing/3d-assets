@@ -8,12 +8,14 @@ from pathlib import Path
 
 import requests
 
+from .geometry import FULL_PIPELINE, PRESETS
 from .images import foreground
 
 E = os.environ
 API = E["WORKER_API_URL"]
 OLD = E.get("HY3D_INTERNAL_URL", "")
 engine = None
+native = False
 available = threading.Event()
 TIMEOUT = int(E["HY3D_REQUEST_TIMEOUT_SECONDS"])
 
@@ -91,8 +93,18 @@ def process(task):
             raise Failure("invalid_image")
         stage("generating")
         if engine is not None:
+            full = config.get("pipeline") == FULL_PIPELINE
+            if full and (
+                not native
+                or PRESETS[config["mode"]] != (config["steps"], config["resolution"])
+            ):
+                raise Failure("invalid_glb")
             glb, _ = engine.run(
-                config["mode"], png, seed=config["seed"], height=config["height_m"]
+                config["mode"],
+                png,
+                seed=config["seed"],
+                height=config["height_m"],
+                **({"legacy": not full} if native else {}),
             )
             stage("postprocessing")
             post("result", files={"model": ("model.glb", glb), "fg": ("fg.png", png)})
@@ -143,7 +155,9 @@ def loop(mode):
         try:
             if not available.wait(3):
                 continue
-            t = call("/internal/claim", "POST", params={"mode": mode}).json()
+            t = call(
+                "/internal/claim", "POST", params={"mode": mode, "full_mesh": native}
+            ).json()
             if t:
                 process(t)
         except Exception as e:
@@ -218,6 +232,7 @@ if __name__ == "__main__":
     if not API.startswith(("https://", "http://127.0.0.1:")):
         raise ValueError("worker requires TLS")
     if E.get("HY3D_ENGINE_ROOT"):
+        native = not (Path(E["HY3D_ENGINE_ROOT"]) / "engine.py").exists()
         engine = initialize_engine(E["HY3D_ENGINE_ROOT"])
     elif not OLD.startswith("http://127.0.0.1:"):
         raise ValueError("legacy engine must be local")

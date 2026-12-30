@@ -36,7 +36,7 @@ summary{cursor:pointer;font-size:16px;font-weight:650;margin:8px 0}#assets{displ
 <input id="file" multiple name="image" type="file" accept="image/png,image/jpeg,image/webp" required>
 <small>可多选，PNG、JPEG 或 WebP，每张最大 10 MiB。建议使用单件、背景简单的道具。</small>
 <label>道具名称<input name="name" value="新道具" maxlength="100" required></label>
-<label>生成模式<select name="mode"><option value="quick">快速 · 2mini Turbo · 5 步</option><option value="fine">精细 · 2.1 · 15 步</option></select></label>
+<label>生成模式<select id="mode" name="mode" required></select></label>
 <div class="row"><label>高度（米）<input type="number" name="height_m" min=".01" max="100" step=".01" value="1" required></label><label>种子<input name="seed" type="number" value="42" min="0" max="2147483647" required></label></div>
 <small>生成的模型、预览和元数据可通过链接公开读取。</small>
 <button class="blue" id="generate">提交生成</button>
@@ -47,7 +47,7 @@ summary{cursor:pointer;font-size:16px;font-weight:650;margin:8px 0}#assets{displ
 <nav><h2 id="title">模型预览</h2><article id="versions"></article></nav>
 <nav><span id="taskStatus">提交图片，或从最近任务打开道具</span><article><button hidden id="cancel">取消任务</button><button hidden id="retry">重试</button></article></nav>
 <model-viewer id="viewer" alt="道具白模" camera-controls shadow-intensity=".55" exposure="1.22" environment-image="neutral" interaction-prompt="none"></model-viewer>
-<nav><span id="info">拖动旋转 · 滚轮缩放</span><article><button hidden id="refine" class="blue">生成精细版</button><a id="save" hidden>下载 GLB</a></article></nav>
+<nav><span id="info">拖动旋转 · 滚轮缩放</span><article><button hidden id="refine" class="blue">生成精细版</button><button hidden id="hd" class="blue">生成高清版</button><a id="save" hidden>下载 GLB</a></article></nav>
 <img hidden id="strip" alt="四个方向的预览">
 <article id="links"></article>
 <form id="edit" hidden><input id="assetName" aria-label="名称" maxlength="100" required><input id="tags" aria-label="标签" placeholder="标签，逗号分隔"><button>保存</button><button id="remove" type="button">删除资产</button></form>
@@ -56,8 +56,10 @@ summary{cursor:pointer;font-size:16px;font-weight:650;margin:8px 0}#assets{displ
 <script type="module">
 const $=id=>document.getElementById(id)
 fetch('/provider').then(r=>r.json()).then(r=>$('provider').textContent='服务提供方　'+r.name).catch(()=>{})
-const labels={quick:'快速',fine:'精细',queued:'排队中',leased:'已领取',preprocessing:'预处理',generating:'生成中',postprocessing:'模型质检',uploading:'保存中',completed:'已完成',failed:'失败',cancel_requested:'等待取消',cancelled:'已取消',retry_wait:'等待重试'}
-let key='',selected='',timer,blob,versionId=''
+const labels={quick:'快速',fine:'精细',hd:'高清',queued:'排队中',leased:'已领取',preprocessing:'预处理',generating:'生成中',postprocessing:'模型质检',uploading:'保存中',completed:'已完成',failed:'失败',cancel_requested:'等待取消',cancelled:'已取消',retry_wait:'等待重试'}
+let key='',selected='',timer,blob,versionId='',modes=[]
+const versionLabel=v=>labels[v.mode]+'版'+(v.manifest.config.faces===8000?' · 旧版减面':'')
+customElements.whenDefined('model-viewer').then(()=>{customElements.get('model-viewer').modelCacheSize=1})
 async function api(path,method='GET',body){
  const res=await fetch('/v1/'+path,{method,body,headers:{...(method==='PATCH'?{'Content-Type':'application/json'}:{}),Authorization:'Bearer '+key}})
  if(!res.ok)throw Error(res.status===401?'密钥无效，请重新输入':(await res.json()).code||'请求失败')
@@ -75,7 +77,7 @@ function button(parent,text,fn,active=false){
 async function historyList(){
  const [tasks,queue]=await Promise.all([api('tasks'),api('queue')])
  const pending=queue.counts.filter(c=>['queued','retry_wait'].includes(c.state)).reduce((s,x)=>s+x.n,0)
- $('queue').textContent=(queue.workers?'节点在线':'节点离线')+'　快速 ×'+queue.capacity.quick+'　精细 ×'+queue.capacity.fine+'　等待 '+pending
+ $('queue').textContent=(queue.workers?'节点在线':'节点离线')+'　快速 ×'+queue.capacity.quick+'　'+(queue.mode_lanes.hd?'精细与高清共用':'精细')+' ×'+queue.capacity.fine+'　等待 '+pending
  $('history').replaceChildren()
  for(const t of tasks.items)button('history',labels[t.mode]+' · '+labels[t.state]+'　'+(t.name||t.id.slice(0,8)),()=>openTask(t.id))
  await library()
@@ -84,10 +86,15 @@ async function historyList(){
 async function show(a,v){
  active=a.asset_id
  $('edit').hidden=false;$('assetName').value=a.name;$('tags').value=a.tags.join(', ')
- $('title').textContent=a.name+' · '+labels[v.mode]+'版'
+ $('title').textContent=a.name+' · '+versionLabel(v)
  $('versions').replaceChildren()
- for(const x of a.versions)button('versions',labels[x.mode]+'版',()=>show(a,x),x.id===v.id)
- $('refine').hidden=a.versions.some(x=>x.mode==='fine')
+ for(const x of a.versions)button('versions',versionLabel(x),()=>show(a,x),x.id===v.id)
+ for(const mode of ['fine','hd']){
+  const preset=modes.find(x=>x.mode===mode)
+  $(mode==='fine'?'refine':'hd').hidden=!preset||a.versions.some(x=>x.mode===mode&&x.manifest.config.pipeline===preset.pipeline)
+ }
+ $('save').hidden=true;$('links').replaceChildren();$('strip').hidden=true
+ $('info').textContent='正在加载 '+(v.manifest.files.model.size/1e6).toFixed(2)+' MB…'
  const id=versionId=v.id
  const file=await api('assets/'+a.asset_id+'/versions/'+v.id+'/model.glb')
  if(id!==versionId)return
@@ -95,7 +102,7 @@ async function show(a,v){
  blob=URL.createObjectURL(file);$('viewer').src=blob
  $('save').href=blob;$('save').download=v.mode+'-'+v.id+'.glb';$('save').hidden=false
  const q=v.manifest.quality
- $('info').textContent=q.faces+' 面　'+q.size_m.map(n=>n.toFixed(3)).join(' × ')+' 米'+(!q.watertight?'　网格未封闭':'')+(q.components>1?'　多个连通块':'')
+ $('info').textContent=q.faces.toLocaleString('zh-CN')+' 面　'+(file.size/1e6).toFixed(2)+' MB　'+q.size_m.map(n=>n.toFixed(3)).join(' × ')+' 米'+(!q.watertight?'　网格未封闭':'')+(q.components>1?'　多个连通块':'')
  $('strip').src=v.urls.views;$('strip').hidden=false
  $('links').replaceChildren()
  for(const [k,label] of Object.entries({model:'模型直链',thumbnail:'缩略图',views:'四视图',metadata:'元数据'})){
@@ -106,7 +113,7 @@ async function openTask(id){
  active='';$('edit').hidden=true
  clearTimeout(timer);selected=id;versionId='';location.hash=id
  $('links').replaceChildren();$('versions').replaceChildren();$('title').textContent='模型预览';$('info').textContent=''
- for(const el of ['cancel','retry','save','refine','strip'])$(el).hidden=true
+ for(const el of ['cancel','retry','save','refine','hd','strip'])$(el).hidden=true
  $('viewer').removeAttribute('src');if(blob){URL.revokeObjectURL(blob);blob=''}
  async function poll(){
   if(selected!==id)return
@@ -128,6 +135,8 @@ async function openTask(id){
 async function run(t){await historyList();await openTask(t.task_id)}
 action('access',async()=>{
  key=$('token').value.trim()
+ modes=await api('models')
+ $('mode').replaceChildren(...modes.map(m=>new Option(labels[m.mode]+' · '+(m.mode==='quick'?'2mini Turbo':'2.1')+' · '+m.steps+' 步 · '+m.resolution,m.mode)))
  const tasks=await historyList()
  $('token').value='';$('desk').hidden=false;$('access').hidden=true;$('logout').hidden=false
  const hash=location.hash.slice(1)
@@ -158,7 +167,7 @@ action('remove',async()=>{
  if(!asset||!confirm('确认删除该资产、输入和全部版本？删除后将无法恢复。'))return
  await api('assets/'+asset,'DELETE');clearTimeout(timer);selected='';versionId='';active=''
  location.hash='';$('viewer').removeAttribute('src')
- for(const k of ['strip','save','refine','edit','retry','cancel'])$(k).hidden=true
+ for(const k of ['strip','save','refine','hd','edit','retry','cancel'])$(k).hidden=true
  for(const k of ['info','links','versions'])$(k).replaceChildren()
  $('title').textContent='模型预览';$('taskStatus').textContent='已删除';await historyList()
 })
@@ -177,7 +186,11 @@ action('upload',async()=>{
  if(last)await run(last)
  if(failed.length)$('msg').textContent='提交失败　'+failed.join('、')
 },'onsubmit')
-action('refine',async()=>{const t=await api('tasks/'+selected);await run(await api('assets/'+t.asset_id+'/refine','POST'))})
+for(const mode of ['fine','hd'])action(mode==='fine'?'refine':'hd',async()=>{
+ const asset=active
+ const t=await api('assets/'+asset+'/refine?mode='+mode,'POST')
+ if(active===asset)await run(t)
+})
 action('retry',async()=>run(await api('tasks/'+selected+'/retry','POST')))
 action('cancel',async()=>{await api('tasks/'+selected+'/cancel','POST');await openTask(selected)})
 action('refresh',historyList)

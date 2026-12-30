@@ -11,14 +11,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from asset_service.images import foreground, inspect_glb
 from asset_service.native import Engine
 
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
-    parser.add_argument("--mode", choices=("quick", "fine", "all"), default="all")
+    parser.add_argument("--mode", choices=("quick", "fine", "hd", "all"), default="all")
     args = parser.parse_args()
     os.environ.setdefault("ASSET_RUNTIME", str(ROOT / "var/runtime-assets"))
     os.environ.setdefault("QUICK_CONCURRENCY", "2")
@@ -26,12 +25,14 @@ def main():
     jobs = []
     for mode, limit in (("quick", 2), ("fine", 1)):
         key = mode.upper() + "_CONCURRENCY"
-        if args.mode not in ("all", mode):
+        if args.mode not in ("all", mode) and not (
+            mode == "fine" and args.mode == "hd"
+        ):
             os.environ[key] = "0"
         n = int(os.environ[key])
         if not 0 <= n <= limit:
             parser.error(f"invalid {key}")
-        jobs.extend([mode] * n)
+        jobs.extend(["hd" if args.mode == "hd" else mode] * n)
     if not jobs:
         parser.error("no GPU lanes enabled")
     png = foreground(args.image.read_bytes())
@@ -56,6 +57,8 @@ def main():
 
     with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
         list(pool.map(check, jobs))
+    if args.mode == "all" and "fine" in jobs:
+        check("hd")
     print("Peak reserved MiB", engine.torch.cuda.max_memory_reserved() // 2**20)
 
 

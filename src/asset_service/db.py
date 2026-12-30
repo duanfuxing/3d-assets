@@ -11,6 +11,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb as J
 
 from . import principals as acl
+from .geometry import FULL_PIPELINE, PRESETS, lane, modes_for_lane
 
 E = os.environ
 ACTIVE = (
@@ -22,7 +23,7 @@ ACTIVE = (
     "cancel_requested",
 )
 DONE = ("failed", "completed", "cancelled")
-MODES = ("quick", "fine")
+MODES = tuple(PRESETS)
 MAX = int(E.get("TASK_MAX_ATTEMPTS", 3))
 LEASE = int(E.get("TASK_LEASE_SECONDS", 90))
 TIMEOUT = int(E.get("TASK_TIMEOUT_SECONDS", 300))
@@ -249,27 +250,31 @@ def close_attempt(c, t, code, retry=True, busy=False):
         c.execute("UPDATE outbox SET sent_at=NULL WHERE task=%s", (t["id"],))
 
 
-def claim(mode, node):
+def claim(mode, node, *, full_mesh=True):
     if mode not in MODES:
         raise Problem(422, "mode")
+    if mode == "hd" and not full_mesh:
+        return
+    slot = lane(mode)
+    eligible = modes_for_lane(mode) if full_mesh and mode == "fine" else [mode]
     with db() as c:
         c.execute(
             "INSERT INTO workers(id,seen) VALUES(%s,now()) ON CONFLICT(id) DO UPDATE SET seen=now()",
             (node,),
         )
-        one(c, "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", "slots:" + mode)
+        one(c, "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", "slots:" + slot)
         if one(c, "SELECT paused FROM workers WHERE id=%s", node)["paused"]:
             return
         limit = (
-            acl.nodes().get(node, {}).get(mode, 0)
+            acl.nodes().get(node, {}).get(slot, 0)
             if E.get("NODES_JSON")
-            else int(E.get(mode.upper() + "_CONCURRENCY", 2 if mode == "quick" else 1))
+            else int(E.get(slot.upper() + "_CONCURRENCY", 2 if mode == "quick" else 1))
         )
         if (
             one(
                 c,
-                "SELECT count(*) n FROM tasks WHERE mode=%s AND node=%s AND lease IS NOT NULL",
-                mode,
+                "SELECT count(*) n FROM tasks WHERE mode=ANY(%s) AND node=%s AND lease IS NOT NULL",
+                modes_for_lane(slot),
                 node,
             )["n"]
             >= limit
@@ -277,19 +282,23 @@ def claim(mode, node):
             return
         t = one(
             c,
-            """SELECT t.* FROM tasks t LEFT JOIN dispatch f ON f.tenant=t.tenant AND f.mode=t.mode
-            WHERE t.mode=%s AND t.state IN ('queued','retry_wait') AND t.due<=now()
+            """SELECT t.* FROM tasks t LEFT JOIN dispatch f ON f.tenant=t.tenant AND f.mode=%s
+            WHERE t.mode=ANY(%s) AND (%s OR t.config->>'pipeline' IS DISTINCT FROM %s)
+            AND t.state IN ('queued','retry_wait') AND t.due<=now()
             AND (t.upstream_node IS NULL OR t.upstream_node=%s OR NOT EXISTS(
               SELECT FROM workers w WHERE w.id=t.upstream_node AND w.seen>now()-interval '40 seconds' AND NOT w.paused))
             ORDER BY f.last_run NULLS FIRST,t.due,t.created LIMIT 1 FOR UPDATE OF t SKIP LOCKED""",
-            mode,
+            slot,
+            eligible,
+            full_mesh,
+            FULL_PIPELINE,
             node,
         )
         if not t:
             return
         c.execute(
             "INSERT INTO dispatch VALUES(%s,%s,clock_timestamp()) ON CONFLICT(tenant,mode) DO UPDATE SET last_run=clock_timestamp()",
-            (t["tenant"], mode),
+            (t["tenant"], slot),
         )
         if t["upstream_node"] and t["upstream_node"] != node:
             c.execute(
@@ -381,7 +390,7 @@ def queue():
 
 
 def channel(mode):
-    return E["REDIS_PREFIX"] + "notify:" + mode
+    return E["REDIS_PREFIX"] + "notify:" + lane(mode)
 
 
 def sweep():

@@ -54,6 +54,11 @@ def start(kind):
         "FINE_CONCURRENCY",
     }
     if kind == "api":
+        root = E.get("HY3D_ENGINE_ROOT")
+        native = root and not (Path(root) / "engine.py").is_file()
+        E.setdefault("GEOMETRY_PROFILE", "full" if native else "legacy")
+        if E["GEOMETRY_PROFILE"] == "full" and not native and op == "start":
+            raise SystemExit("full geometry requires a native HY3D_ENGINE_ROOT")
         args = [
             "uvicorn",
             "asset_service.api:app",
@@ -71,7 +76,7 @@ def start(kind):
                 "DATABASE_URL",
                 "STORAGE_BACKEND",
                 "MAX_UPLOAD_BYTES",
-                "TARGET_FACES",
+                "GEOMETRY_PROFILE",
             ]
         )
         keys.update(

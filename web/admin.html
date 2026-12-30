@@ -31,7 +31,7 @@ async function update(){
   for(const n of r.nodes){
    const card=el($('#nodes'),'article',''), t=n.telemetry
    el(card,'h2',n.id+' · '+(n.paused?'暂停领取':n.online&&t.ready?'在线':'不可用'))
-   el(card,'p',(t.gpu||'等待上报')+'　快速 ×'+n.quick+'　精细 ×'+n.fine)
+   el(card,'p',(t.gpu||'等待上报')+'　快速 ×'+n.quick+'　精细 / 高清共享 ×'+n.fine)
    const meter=el(card,'meter','');meter.max=t.total_mib||1;meter.value=t.used_mib||0
    el(card,'p','显存 '+(t.used_mib||0)+' / '+(t.total_mib||0)+' MiB　利用率 '+(t.utilization_pct||0)+'%　温度 '+(t.temperature_c||0)+'°C')
    el(card,'button',n.paused?'恢复领取':'暂停领取').onclick=async()=>{

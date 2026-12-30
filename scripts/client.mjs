@@ -33,12 +33,18 @@ export class AssetClient {
       await new Promise(resolve=>setTimeout(resolve,1250))
     }
   }
+  refine(assetId,{mode='fine',idempotencyKey=crypto.randomUUID(),signal}={}) {
+    if(!['fine','hd'].includes(mode)) throw Error('invalid refinement mode')
+    return this.request('assets/'+encodeURIComponent(assetId)+'/refine?mode='+mode,{method:'POST',body:'',idempotencyKey,signal})
+  }
   async progressive(image,replace,options={}) {
+    const finalMode=options.finalMode??'fine'
+    if(!['fine','hd'].includes(finalMode)) throw Error('invalid final mode')
     const {signal=AbortSignal.timeout(600000),idempotencyKey=crypto.randomUUID()}=options
     const quick=await this.submit(image,{...options,mode:'quick',idempotencyKey,signal})
     const initial=await this.wait(quick.task_id,signal)
     await replace(initial)
-    const fine=await this.request('assets/'+initial.assetId+'/refine',{method:'POST',body:'',idempotencyKey:crypto.randomUUID(),signal})
+    const fine=await this.refine(initial.assetId,{mode:finalMode,signal})
     const final=await this.wait(fine.task_id,signal)
     await replace(final)
     return final

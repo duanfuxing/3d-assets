@@ -6,12 +6,20 @@ CREATE TABLE IF NOT EXISTS assets(
 CREATE INDEX IF NOT EXISTS assets_owner ON assets(tenant,created DESC);
 CREATE TABLE IF NOT EXISTS tasks(
  id text PRIMARY KEY, tenant text NOT NULL, asset text NOT NULL REFERENCES assets(id),
- config jsonb NOT NULL, signature text NOT NULL, mode text NOT NULL CHECK(mode IN ('quick','fine')),
+ config jsonb NOT NULL, signature text NOT NULL, mode text NOT NULL CONSTRAINT tasks_geometry_mode CHECK(mode IN ('quick','fine','hd')),
  parent text, state text NOT NULL DEFAULT 'queued', generation int NOT NULL DEFAULT 0, failures int NOT NULL DEFAULT 0,
  node text, lease text, expires timestamptz, upstream text, error text, result jsonb,
  created timestamptz NOT NULL DEFAULT now(), started timestamptz, finished timestamptz,
  due timestamptz NOT NULL DEFAULT now(), announced timestamptz, changed timestamptz NOT NULL DEFAULT now()
 );
+-- The original inline check was named tasks_mode_check by PostgreSQL.
+DO $geometry$
+BEGIN
+ IF EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='tasks'::regclass AND conname='tasks_mode_check') THEN
+   ALTER TABLE tasks DROP CONSTRAINT tasks_mode_check;
+   ALTER TABLE tasks ADD CONSTRAINT tasks_geometry_mode CHECK(mode IN ('quick','fine','hd'));
+ END IF;
+END $geometry$;
 CREATE INDEX IF NOT EXISTS pending_by_mode ON tasks(mode,state,due,created);
 CREATE INDEX IF NOT EXISTS dedup ON tasks(tenant,signature);
 CREATE TABLE IF NOT EXISTS requests(

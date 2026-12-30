@@ -194,7 +194,8 @@ elif op in (
         "MAX_IMAGE_PIXELS",
         "DEFAULT_HEIGHT_M",
         "DEFAULT_SEED",
-        "TARGET_FACES",
+        "GEOMETRY_PROFILE",
+        "QA_SAMPLE",
         "QUICK_MODEL",
         "FINE_MODEL",
         "QUICK_STEPS",
@@ -218,6 +219,8 @@ elif op in (
         "accept": base | {"API_KEY", "API_PORT"},
     }.get(op, base | tos_keys | core)
     conf = {k: v for k, v in cfg.items() if k in allowed}
+    if op in {"production_check", "release_check"} and os.getenv("QA_SAMPLE"):
+        conf["QA_SAMPLE"] = os.environ["QA_SAMPLE"]
     ssh(
         "cd "
         + folder

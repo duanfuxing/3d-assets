@@ -11,19 +11,28 @@ import numpy as np
 import trimesh
 from PIL import Image
 
+from .geometry import PRESETS, lane
 
-def export(mesh, height):
+
+def export(mesh, height, *, legacy=False):
     if mesh is None or not len(mesh.faces) or not np.isfinite(mesh.vertices).all():
         raise ValueError("invalid geometry")
     m = trimesh.Trimesh(
         vertices=mesh.vertices.copy(), faces=mesh.faces.copy(), process=False
     )
-    m.merge_vertices()
-    m.update_faces(m.nondegenerate_faces())
-    m.update_faces(m.unique_faces())
-    m.remove_unreferenced_vertices()
-    if len(m.faces) > 8000:
-        m = m.simplify_quadric_decimation(face_count=8000)
+    if legacy:
+        # Finish already queued v1 tasks according to their stored contract.
+        m.merge_vertices()
+        m.update_faces(m.nondegenerate_faces())
+        m.update_faces(m.unique_faces())
+        m.remove_unreferenced_vertices()
+        if len(m.faces) > 8000:
+            m = m.simplify_quadric_decimation(face_count=8000)
+    else:
+        # Preserve even very thin nonzero triangles. FlashVDM can repeat indices.
+        keep = m.area_faces > 0
+        if not keep.all():
+            m.update_faces(keep)
     m.remove_unreferenced_vertices()
     if not len(m.faces) or not np.isfinite(m.vertices).all() or m.extents.min() <= 0:
         raise ValueError("invalid simplified geometry")
@@ -118,18 +127,20 @@ class Engine:
         torch.cuda.synchronize()
         torch.cuda.empty_cache()
 
-    def run(self, mode, data, seed, height):
+    def run(self, mode, data, seed, height, *, legacy=False):
         torch = self.torch
         image = Image.open(io.BytesIO(data)).convert("RGBA")
-        pipe, stream = self.lanes[mode].get()
+        steps, resolution = PRESETS[mode]
+        queue = self.lanes[lane(mode)]
+        pipe, stream = queue.get()
         try:
             quick = mode == "quick"
             options = {"num_chunks": 20000} if quick else {}
             with torch.no_grad(), torch.cuda.stream(stream):
                 mesh = pipe(
                     image=image,
-                    num_inference_steps=5 if quick else 15,
-                    octree_resolution=128 if quick else 256,
+                    num_inference_steps=steps,
+                    octree_resolution=resolution,
                     generator=torch.Generator("cuda").manual_seed(seed),
                     output_type="trimesh",
                     enable_pbar=False,
@@ -137,5 +148,5 @@ class Engine:
                 )[0]
                 stream.synchronize()
         finally:
-            self.lanes[mode].put((pipe, stream))
-        return export(mesh, height), {}
+            queue.put((pipe, stream))
+        return export(mesh, height, legacy=legacy), {}

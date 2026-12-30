@@ -18,13 +18,22 @@ from pydantic import BaseModel, Field
 from . import db as d
 from . import operations as ops
 from . import principals as acl
+from .geometry import (
+    FULL_PIPELINE,
+    LEGACY_PIPELINE,
+    MAX_FOREGROUND_BYTES,
+    MAX_MODEL_BYTES,
+    PRESETS,
+    Mode,
+    lane,
+    modes_for_lane,
+)
 from .images import inspect_glb, inspect_image, previews
 from .storage import Store, location
 
 E = os.environ
 log = logging.getLogger("asset")
 logging.getLogger("tos").setLevel(logging.ERROR)
-Mode = Literal["quick", "fine"]
 
 
 def auth(token, key):
@@ -59,19 +68,36 @@ def store():
     return Store()
 
 
+def full_mesh_enabled():
+    return E.get("GEOMETRY_PROFILE", "full") == "full"
+
+
+def supported_modes():
+    return [
+        m
+        for m in d.MODES
+        if (m != "hd" or full_mesh_enabled())
+        and any(node.get(lane(m), 0) > 0 for node in acl.nodes().values())
+    ]
+
+
 def cfg(mode, height, seed):
     if not 0.01 <= height <= 100 or not 0 <= seed < 2**31:
         raise d.Problem(422, "parameters")
-    m = mode.upper()
+    if mode not in supported_modes():
+        raise d.Problem(422, "mode_unavailable")
+    m = lane(mode).upper()
+    steps, resolution = PRESETS[mode]
+    full = full_mesh_enabled()
     return dict(
         mode=mode,
         height_m=height,
         seed=seed,
         model=E[m + "_MODEL"],
-        steps=int(E[m + "_STEPS"]),
-        resolution=int(E[m + "_RESOLUTION"]),
-        faces=int(E["TARGET_FACES"]),
-        pipeline="hydual-1-u2netp-1",
+        steps=steps,
+        resolution=resolution,
+        faces=None if full else 8000,
+        pipeline=FULL_PIPELINE if full else LEGACY_PIPELINE,
     )
 
 
@@ -122,6 +148,8 @@ def maintain(stop):
 @asynccontextmanager
 async def lifespan(app):
     acl.validate()
+    if E.get("GEOMETRY_PROFILE", "full") not in ("full", "legacy"):
+        raise RuntimeError("invalid GEOMETRY_PROFILE")
     if [
         int(E[k])
         for k in (
@@ -129,9 +157,8 @@ async def lifespan(app):
             "FINE_STEPS",
             "QUICK_RESOLUTION",
             "FINE_RESOLUTION",
-            "TARGET_FACES",
         )
-    ] != [5, 15, 128, 256, 8000]:
+    ] != [5, 15, 128, 256]:
         raise RuntimeError("configuration differs from active HY3D backend")
     d.migrate()
     store()
@@ -176,10 +203,10 @@ async def limits(req: Request, call_next):
             return JSONResponse({"code": "unauthorized", "request_id": rid}, 401)
     if req.method in ("POST", "PUT", "PATCH"):
         size = req.headers.get("content-length", "")
-        if (
-            not (size.isdigit() and len(size) < 12)
-            or int(size) > int(E["MAX_UPLOAD_BYTES"]) + 1048576
-        ):
+        max_body = int(E["MAX_UPLOAD_BYTES"])
+        if path.startswith("/internal/") and path.endswith("/result"):
+            max_body = MAX_MODEL_BYTES + MAX_FOREGROUND_BYTES
+        if not (size.isdigit() and len(size) < 12) or int(size) > max_body + 1048576:
             return JSONResponse({"code": "body_limit", "request_id": rid}, 413)
     try:
         r = await call_next(req)
@@ -238,7 +265,7 @@ def health():
 
 @app.get("/v1/models")
 def models(tenant=Depends(client)):
-    return [cfg(m, 1.0, 42) for m in d.MODES]
+    return [cfg(m, 1.0, 42) for m in supported_modes()]
 
 
 @app.get("/v1/openapi.json")
@@ -331,9 +358,9 @@ def task(key: str, tenant=Depends(client)):
         x["ahead"] = (
             d.one(
                 c,
-                "SELECT count(*) n FROM tasks WHERE tenant=%s AND mode=%s AND state IN ('queued','retry_wait') AND due<%s",
+                "SELECT count(*) n FROM tasks WHERE tenant=%s AND mode=ANY(%s) AND state IN ('queued','retry_wait') AND due<%s",
                 tenant,
-                t["mode"],
+                modes_for_lane(t["mode"]),
                 t["due"],
             )["n"]
             if t["state"] in ("queued", "retry_wait")
@@ -364,7 +391,10 @@ def retry(
 
 @app.post("/v1/assets/{key}/refine")
 def refine(
-    key: str, tenant=Depends(client), idempotency_key: str = Header("", max_length=128)
+    key: str,
+    tenant=Depends(client),
+    idempotency_key: str = Header("", max_length=128),
+    mode: Literal["fine", "hd"] = "fine",
 ):
     admit(tenant)
     with d.db() as c:
@@ -379,7 +409,7 @@ def refine(
     return submit(
         tenant,
         idempotency_key,
-        cfg("fine", t["config"]["height_m"], t["config"]["seed"]),
+        cfg(mode, t["config"]["height_m"], t["config"]["seed"]),
         a["digest"],
         asset=key,
     )
@@ -538,7 +568,10 @@ def status(tenant=Depends(client)):
         counts=counts,
         workers=nodes["n"],
         average=latency,
-        capacity={m: sum(x.get(m, 0) for x in acl.nodes().values()) for m in d.MODES},
+        capacity={
+            m: sum(x.get(m, 0) for x in acl.nodes().values()) for m in ("quick", "fine")
+        },
+        mode_lanes={m: lane(m) for m in supported_modes()},
     )
 
 
@@ -558,12 +591,12 @@ def download(key: str, version: str, tenant=Depends(client)):
 
 
 @app.post("/internal/claim", dependencies=[Depends(worker)], include_in_schema=False)
-def claim(mode: Mode):
-    t = d.claim(mode, acl.node_context.get())
+def claim(mode: Mode, full_mesh: bool = False):
+    t = d.claim(mode, acl.node_context.get(), full_mesh=full_mesh)
     if not t:
         try:
             if d.queue().brpop(d.channel(mode), timeout=1):
-                t = d.claim(mode, acl.node_context.get())
+                t = d.claim(mode, acl.node_context.get(), full_mesh=full_mesh)
         except d.redis.RedisError:
             time.sleep(0.8)
     return t
@@ -657,7 +690,11 @@ def publish(
     def path(name):
         return location(t["tenant"], asset, lease, name)
 
-    data = model.file.read()
+    if (model.size or 0) > MAX_MODEL_BYTES or (fg.size or 0) > MAX_FOREGROUND_BYTES:
+        raise d.Problem(413, "body_limit")
+    data = model.file.read(MAX_MODEL_BYTES + 1)
+    if len(data) > MAX_MODEL_BYTES:
+        raise d.Problem(413, "body_limit")
     try:
         mesh, quality = inspect_glb(data, t["config"]["height_m"])
         thumb, views = previews(mesh)
@@ -710,13 +747,17 @@ def publish(
         if t["state"] == "cancel_requested":
             d.close_attempt(c, t, "cancelled")
             return {"state": "cancelled"}
+        # Serialize preference updates when different nodes finish the same asset.
+        d.owned(c, "assets", t["tenant"], asset, True)
         c.execute(
             "INSERT INTO versions(id,task,asset,mode,manifest) VALUES(%s,%s,%s,%s,%s)",
             (lease, key, asset, t["mode"], d.J(manifest)),
         )
         c.execute(
-            "UPDATE assets SET preferred=%s WHERE id=%s AND (preferred IS NULL OR %s='fine')",
-            (lease, asset, t["mode"]),
+            """UPDATE assets SET preferred=%s WHERE id=%s AND (
+            preferred IS NULL OR %s='hd' OR (%s='fine' AND NOT EXISTS(
+            SELECT 1 FROM versions WHERE id=assets.preferred AND mode='hd')))""",
+            (lease, asset, t["mode"], t["mode"]),
         )
         c.execute(
             """UPDATE tasks SET state='completed',result=%s,finished=now(),changed=now(),lease=NULL,

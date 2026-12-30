@@ -24,8 +24,14 @@ if action == "release_check":
     import tempfile
     from pathlib import Path
 
+    # The CPU-only venv cannot load native PyTorch pipelines.
     python = Path.cwd() / "var/clean/bin/python"
-    sample = Path("../hydual/samples/demo.png").resolve()
+    if os.environ.get("HY3D_ENGINE_ROOT"):
+        python = Path(sys.executable)
+        os.environ["HY3D_ENGINE_ROOT"] = str(
+            Path(os.environ["HY3D_ENGINE_ROOT"]).resolve()
+        )
+    sample = Path(os.environ.get("QA_SAMPLE", "../hydual/samples/demo.png")).resolve()
     with tempfile.TemporaryDirectory(dir="var") as temp:
         app = Path(temp).resolve()
         with tarfile.open("var/releases/3d-assets.tar.gz") as stream:
