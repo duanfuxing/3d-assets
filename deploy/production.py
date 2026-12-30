@@ -72,6 +72,23 @@ def prepared(role):
     if role == "backup":
         require("DATABASE_URL", "BACKUP_DIR", "BACKUP_KEY_HEX")
         return [sys.executable, "deploy/backup.py"]
+    if role == "tagger":
+        from asset_service.tagger import endpoint, MODEL
+
+        require("TAGGER_TOKEN", "TAGGER_API_URL")
+        endpoint(E["TAGGER_API_URL"])
+        if len(E["TAGGER_TOKEN"]) < 24 or E.get("TAGGER_DEVICE", "cpu") not in (
+            "cpu",
+            "cuda",
+        ):
+            raise SystemExit("invalid tagger configuration")
+        if not 0 <= int(E.get("TAGGER_IDLE_SECONDS", "30")) <= 3600:
+            raise SystemExit("invalid TAGGER_IDLE_SECONDS")
+        root = Path(E.get("TAGGER_ROOT") or "var/tagger/models") / MODEL
+        if not (root / "model.safetensors.index.json").is_file():
+            raise SystemExit("run deploy/install.sh tagger")
+        E["OMP_NUM_THREADS"] = "8"
+        return [sys.executable, "-m", "asset_service.tagger"]
     runtime = Path(E["ASSET_RUNTIME"])
     if role == "api":
         from asset_service import principals
@@ -137,7 +154,7 @@ def prepared(role):
         component = "u2netp.onnx"
         expected = "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8"
     else:
-        raise SystemExit("role must be api, worker or backup")
+        raise SystemExit("role must be api, worker, tagger or backup")
     with open(runtime / component, "rb") as f:
         if hashlib.file_digest(f, "sha256").hexdigest() != expected:
             raise SystemExit("runtime hash mismatch")
@@ -174,6 +191,7 @@ def child_env(role):
             "STORAGE_BACKEND",
             "GEOMETRY_PROFILE",
             "LIBRARY_ORIGIN",
+            "TAGGER_TOKEN",
             "SEARCH_ROOT",
             "MAX_IMAGE_PIXELS",
             "MAX_UPLOAD_BYTES",
@@ -183,6 +201,15 @@ def child_env(role):
             for k in E
             if k.startswith(("TOS_", "TASK_", "QUICK_", "FINE_", "DEFAULT_"))
         )
+    elif role == "tagger":
+        keys = shared | {
+            "TAGGER_TOKEN",
+            "TAGGER_API_URL",
+            "TAGGER_DEVICE",
+            "TAGGER_ROOT",
+            "TAGGER_IDLE_SECONDS",
+            "CUDA_VISIBLE_DEVICES",
+        }
     elif role == "backup":
         keys = shared | {
             "DATABASE_URL",
@@ -241,7 +268,9 @@ def supervise(args, env):
 if __name__ == "__main__":
     os.umask(0o077)
     if len(sys.argv) < 2:
-        raise SystemExit("production.py api|worker|backup [private-config] [--check]")
+        raise SystemExit(
+            "production.py api|worker|tagger|backup [private-config] [--check]"
+        )
     role = sys.argv[1]
     if len(sys.argv) > 2 and not sys.argv[2].startswith("--"):
         config(sys.argv[2])

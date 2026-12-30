@@ -14,6 +14,8 @@ export class AssetClient {
     if (!response.ok) throw Object.assign(Error(data.code),{status:response.status,requestId:data.request_id})
     return data
   }
+  tagging(id){return this.request('assets/'+encodeURIComponent(id)+'/tagging')}
+  tag(id){return this.request('assets/'+encodeURIComponent(id)+'/tagging',{method:'POST'})}
   categories(){return this.request('library/categories')}
   library({q='',category='',offset=0,limit=30}={}){
     return this.request('library?'+new URLSearchParams({q,category,offset,limit}))

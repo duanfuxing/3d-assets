@@ -52,7 +52,7 @@ summary{cursor:pointer;font-size:16px;font-weight:650;margin:8px 0}#assets{displ
 <button id="similar">用上方已选图片找相似道具</button>
 <small id="found" role="status"></small><div id="matches"></div><button id="nextHits" hidden>加载更多</button>
 <small>公共模型来自 NVIDIA，CodePawl 转换，已去贴图。<a href="https://creativecommons.org/licenses/by/4.0/deed.zh-hans" target="_blank" rel="noopener">CC BY 4.0</a></small></div></details>
-<details open><summary>资产库</summary><div class="row"><input type="search" id="search" placeholder="按名称搜索"><button id="find">查找</button></div><div id="assets"></div><button hidden id="more">下一页</button></details><br><nav><h2>最近任务</h2><button id="refresh">刷新</button></nav><br><div id="history"></div></div>
+<details open><summary>资产库</summary><div class="row"><input type="search" id="search" placeholder="按名称或标签搜索"><button id="find">查找</button></div><div id="assets"></div><button hidden id="more">下一页</button></details><br><nav><h2>最近任务</h2><button id="refresh">刷新</button></nav><br><div id="history"></div></div>
 </aside>
 <section>
 <nav><h2 id="title">模型预览</h2><article id="versions"></article></nav>
@@ -61,6 +61,8 @@ summary{cursor:pointer;font-size:16px;font-weight:650;margin:8px 0}#assets{displ
 <nav><span id="info">拖动旋转 · 滚轮缩放</span><article><button hidden id="refine" class="blue">生成精细版</button><button hidden id="hd" class="blue">生成高清版</button><a id="save" hidden>下载 GLB</a></article></nav>
 <img hidden id="strip" alt="四个方向的预览">
 <article id="links"></article>
+<div id="tagPanel" hidden style="overflow-wrap:anywhere"><nav><b>首选版本 · 自动标签</b><small id="tagState" role="status"></small><button id="tagAction" hidden>补充打标</button></nav>
+<small>视觉模型建议仅辅助搜索，不会修改手填名称和标签。</small><div id="autoLabels"></div></div>
 <form id="edit" hidden><input id="assetName" aria-label="名称" maxlength="100" required><input id="tags" aria-label="标签" placeholder="标签，逗号分隔"><button>保存</button><button id="remove" type="button">删除资产</button></form>
 </section>
 </main>
@@ -94,8 +96,45 @@ async function historyList(){
  await library()
  return tasks.items
 }
+let tagTimer,tagSeq=0
+function clearTagging(){
+ clearTimeout(tagTimer);tagSeq++;$('tagPanel').hidden=true
+}
+function displayTagging(id,job){
+ clearTagging()
+ if(!job||active!==id||!job.version||(!job.enabled&&!job.labels))return
+ const seq=tagSeq,fields={name:'名称',category:'类别',aliases:'别称',appearance:'外观',functions:'用途',scenes:'场景',industries:'行业',interactions:'交互',related_objects:'关联物品',exclude:'易混淆物品'}
+ $('tagPanel').hidden=false
+ $('tagState').textContent=({queued:job.attempts?'等待重试':'排队中',running:'识别中',completed:'已完成',failed:'未成功',not_queued:'未打标'})[job.state]||job.state
+ $('tagAction').hidden=!job.enabled||!['failed','not_queued'].includes(job.state)
+ $('tagAction').textContent=job.state==='failed'?'重试打标':'补充打标'
+ $('autoLabels').replaceChildren()
+ if(job.labels){
+  for(const [k,label] of Object.entries(fields)){
+   const v=job.labels[k]
+   if(!v?.length)continue
+   const p=document.createElement('p')
+   p.textContent=label+'　'+(Array.isArray(v)?v.join('、'):v)
+   $('autoLabels').append(p)
+  }
+ }
+ if(job.enabled&&['running','queued'].includes(job.state)){
+  tagTimer=setTimeout(async()=>{
+   if(seq!==tagSeq)return
+   try{
+    const current=await api('assets/'+id+'/tagging')
+    if(seq===tagSeq)displayTagging(id,current)
+   }catch(e){if(seq===tagSeq)$('tagState').textContent='暂时无法查询，请重新打开资产'}
+  },job.state==='running'?4000:8000)
+ }
+}
+action('tagAction',async()=>{
+ const id=active
+ const job=await api('assets/'+id+'/tagging','POST')
+ if(active===id)displayTagging(id,job)
+})
 async function show(a,v){
- active=a.asset_id
+ active=a.asset_id;displayTagging(active,a.tagging)
  $('edit').hidden=false;$('assetName').value=a.name;$('tags').value=a.tags.join(', ')
  $('title').textContent=a.name+' · '+versionLabel(v)
  $('versions').replaceChildren()
@@ -122,7 +161,7 @@ async function show(a,v){
 async function openTask(id){
  $('libraryPic').hidden=true;$('viewer').hidden=false
  $('msg').textContent=''
- active='';$('edit').hidden=true
+ clearTagging();active='';$('edit').hidden=true
  clearTimeout(timer);selected=id;versionId='';location.hash=id
  $('links').replaceChildren();$('versions').replaceChildren();$('title').textContent='模型预览';$('info').textContent=''
  for(const el of ['cancel','retry','save','refine','hd','strip'])$(el).hidden=true
@@ -171,7 +210,7 @@ async function pick(x){
   const a=await api('assets/'+x.id)
   return openTask(a.versions.find(v=>v.id===a.preferred).task)
  }
- clearTimeout(timer);active='';selected='';location.hash=''
+ clearTagging();clearTimeout(timer);active='';selected='';location.hash=''
  const token=versionId='library/'+x.id
  $('title').textContent=x.name;$('taskStatus').textContent=x.id
  $('info').textContent=x.triangles.toLocaleString()+' 面 · '+(x.bytes/1e6).toFixed(2)+' MB · '+x.size_m.map(n=>n.toFixed(3)).join(' × ')+' 米'
@@ -251,7 +290,7 @@ action('edit',async()=>{
 action('remove',async()=>{
  const asset=active
  if(!asset||!confirm('确认删除该资产、输入和全部版本？删除后将无法恢复。'))return
- await api('assets/'+asset,'DELETE');clearTimeout(timer);selected='';versionId='';active=''
+ await api('assets/'+asset,'DELETE');clearTagging();clearTimeout(timer);selected='';versionId='';active=''
  location.hash='';$('viewer').removeAttribute('src')
  for(const k of ['strip','save','refine','hd','edit','retry','cancel'])$(k).hidden=true
  for(const k of ['info','links','versions'])$(k).replaceChildren()

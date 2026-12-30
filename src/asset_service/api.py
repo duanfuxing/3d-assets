@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from . import db as d
-from . import discovery
+from . import discovery, tagging
 from . import operations as ops
 from . import principals as acl
 from .geometry import (
@@ -195,7 +195,9 @@ async def limits(req: Request, call_next):
     if path.startswith(("/internal/", "/v1/", "/ops/")) and path != "/v1/health":
         value = req.headers.get("Authorization", "")
         try:
-            if path.startswith("/internal/"):
+            if path.startswith("/internal/tagging/jobs/"):
+                auth(value, "TAGGER_TOKEN")
+            elif path.startswith("/internal/"):
                 acl.node_context.set(worker(value))
             elif path.startswith("/ops/"):
                 operator(value)
@@ -360,7 +362,7 @@ def create(
     )
 
 
-app.include_router(discovery.router(client, store, create))
+app.include_router(discovery.router(client, lambda: store(), create))
 
 
 @app.get("/v1/tasks/{key}")
@@ -431,12 +433,17 @@ def refine(
 def page(table, tenant, cursor, limit, query, mode=None):
     limit = max(1, min(100, limit))
     condition = (
-        " AND deleted IS NULL AND name ILIKE %s"
+        """ AND deleted IS NULL AND (name ILIKE %s OR EXISTS (
+          SELECT 1 FROM unnest(assets.tags) AS t WHERE t ILIKE %s)
+          OR EXISTS (SELECT 1 FROM asset_tagging j,unnest(j.keywords) AS w
+          WHERE j.version=assets.preferred AND j.state='completed' AND w ILIKE %s))"""
         if table == "assets"
         else " AND (state=%s OR %s='') AND EXISTS(SELECT 1 FROM assets WHERE assets.id=tasks.asset AND deleted IS NULL)"
     )
     params = (
-        [tenant, ("%" + query + "%")] if table == "assets" else [tenant, query, query]
+        [tenant] + ["%" + query + "%"] * 3
+        if table == "assets"
+        else [tenant, query, query]
     )
     if mode:
         condition += " AND mode=%s"
@@ -496,6 +503,7 @@ def asset(key: str, tenant=Depends(client)):
             "SELECT id,task,mode,created,manifest FROM versions WHERE asset=%s ORDER BY created DESC",
             (key,),
         ).fetchall()
+        tag_status = tagging.status(c, a["preferred"])
         for v in versions:
             v["urls"] = {
                 k: store().url(o["key"]) for k, o in v["manifest"]["files"].items()
@@ -505,6 +513,7 @@ def asset(key: str, tenant=Depends(client)):
         "name": a["name"],
         "tags": a["tags"],
         "preferred": a["preferred"],
+        "tagging": tag_status,
         "versions": versions,
     }
 
@@ -527,6 +536,10 @@ def delete(key: str, tenant=Depends(client)):
             "DELETE FROM asset_search WHERE version IN (SELECT id FROM versions WHERE asset=%s)",
             (key,),
         )
+        c.execute(
+            "DELETE FROM asset_tagging WHERE version IN (SELECT id FROM versions WHERE asset=%s)",
+            (key,),
+        )
         c.execute("UPDATE assets SET deleted=now() WHERE id=%s", (key,))
         c.execute(
             "UPDATE objects SET gc_after=now() WHERE asset=%s AND removed IS NULL",
@@ -538,6 +551,7 @@ def delete(key: str, tenant=Depends(client)):
 @app.get("/v1/queue")
 def status(tenant=Depends(client)):
     with d.db() as c:
+        tag_counts = tagging.counts(c, tenant)
         counts = c.execute(
             "SELECT mode,state,count(*) AS n FROM tasks WHERE tenant=%s GROUP BY mode,state",
             (tenant,),
@@ -583,6 +597,7 @@ def status(tenant=Depends(client)):
         queue_limit=acl.quota(tenant, "queue", int(E.get("TASK_QUEUE_LIMIT", 100))),
         failure_rate=totals["failed"] / max(1, totals["completed"] + totals["failed"]),
         counts=counts,
+        tagging=tag_counts,
         workers=nodes["n"],
         average=latency,
         capacity={
@@ -774,12 +789,14 @@ def publish(
         )
         if vector is not None:
             discovery.save_vector(c, lease, vector)
-        c.execute(
+        changed = c.execute(
             """UPDATE assets SET preferred=%s WHERE id=%s AND (
             preferred IS NULL OR %s='hd' OR (%s='fine' AND NOT EXISTS(
             SELECT 1 FROM versions WHERE id=assets.preferred AND mode='hd')))""",
             (lease, asset, t["mode"], t["mode"]),
         )
+        if changed.rowcount:
+            tagging.preferred(c, asset, lease)
         c.execute(
             """UPDATE tasks SET state='completed',result=%s,finished=now(),changed=now(),lease=NULL,
             node=NULL,expires=NULL WHERE id=%s""",
@@ -810,6 +827,9 @@ def admit(tenant):
         )
     if r["requests"] > limit:
         raise d.Problem(429, "rate_limited")
+
+
+app.include_router(tagging.router(client, lambda: store(), admit))
 
 
 class Labels(BaseModel):

@@ -11,6 +11,7 @@ import requests
 
 from . import db as d
 from . import principals as acl
+from . import tagging
 
 log = logging.getLogger("ops")
 
@@ -67,6 +68,13 @@ def deliver():
 def report():
     nodes = acl.nodes()
     with d.db() as c:
+        tag_counts = tagging.counts(c)
+        tag_overdue = d.one(
+            c,
+            """SELECT count(*) n FROM asset_tagging WHERE
+          (state='queued' AND due<now()-interval '10 minutes')
+          OR (state='running' AND expires<now())""",
+        )["n"]
         latest = {
             n["id"]: n
             for n in c.execute(
@@ -95,6 +103,8 @@ def report():
             "SELECT count(*) n FROM tasks WHERE state='failed' AND finished>now()-interval '5 minutes'",
         )["n"]
     alerts = []
+    if tag_overdue:
+        alerts.append("tagging_delayed")
     if overdue:
         alerts.append("queue_delayed")
     if failed:
@@ -135,6 +145,7 @@ def report():
         nodes=workers,
         usage_24h=usage,
         tasks_24h=tasks,
+        tagging=tag_counts,
         alerts=alerts,
         undelivered=failed,
     )

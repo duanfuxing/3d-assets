@@ -53,7 +53,25 @@ def start(kind):
         "QUICK_CONCURRENCY",
         "FINE_CONCURRENCY",
     }
-    if kind == "api":
+    executable = sys.executable
+    if kind == "tagger":
+        args = ["asset_service.tagger"]
+        executable = "var/tagger/venv/bin/python"
+        E.setdefault("TAGGER_API_URL", "http://127.0.0.1:" + E["API_PORT"])
+        common["OMP_NUM_THREADS"] = "8"
+        keys = {
+            k
+            for k in E
+            if k
+            in {
+                "TAGGER_TOKEN",
+                "TAGGER_API_URL",
+                "TAGGER_DEVICE",
+                "TAGGER_ROOT",
+                "TAGGER_IDLE_SECONDS",
+            }
+        }
+    elif kind == "api":
         root = E.get("HY3D_ENGINE_ROOT")
         native = root and not (Path(root) / "engine.py").is_file()
         E.setdefault("GEOMETRY_PROFILE", "full" if native else "legacy")
@@ -112,13 +130,14 @@ def start(kind):
                 "NODES_JSON",
                 "ALERT_WEBHOOK",
                 "SERVICE_PROVIDER",
+                "TAGGER_TOKEN",
             )
         )
     )
-    env = common | {k: E[k] for k in keys}
+    env = common | {k: E[k] for k in keys if k in E}
     with open("var/log/" + kind, "ab") as log:
         p = subprocess.Popen(
-            [sys.executable, "-m", *args],
+            [executable, "-m", *args],
             env=env,
             stdout=log,
             stderr=log,
@@ -133,6 +152,7 @@ def start(kind):
 
 
 if op == "stop":
+    stop("tagger")
     stop("worker")
     stop("api")
 else:
@@ -148,3 +168,5 @@ else:
         start("api")
     if op in ("worker", "start"):
         start("worker")
+    if op == "start" and E.get("TAGGER_TOKEN"):
+        start("tagger")

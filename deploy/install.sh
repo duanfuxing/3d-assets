@@ -3,9 +3,26 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
-role=${1:?api or worker}
-case "$role" in api|worker|backup) ;; *) exit 2 ;; esac
+role=${1:?api, worker, tagger or backup}
+case "$role" in api|worker|tagger|backup) ;; *) exit 2 ;; esac
 python=${PYTHON:-python3.12}
+if [[ "$role" == tagger ]]; then
+    v=var/tagger/venv
+    options=()
+    if [[ "${USE_SYSTEM_TORCH:-0}" == 1 ]]; then options+=(--system-site-packages); fi
+    "$python" -m venv "${options[@]}" "$v"
+    pip=("$v/bin/python" -m pip)
+    if [[ "${USE_SYSTEM_TORCH:-0}" != 1 ]]; then
+        index=cpu
+        if [[ "${TAGGER_DEVICE:-cpu}" == cuda ]]; then index=cu124; fi
+        "${pip[@]}" install torch==2.5.1 torchvision==0.20.1 --index-url "https://download.pytorch.org/whl/$index"
+    fi
+    "${pip[@]}" install -r deploy/tagger.txt
+    "$v/bin/python" -c 'import torch, torchvision; from transformers import Qwen3VLForConditionalGeneration, AutoProcessor'
+    "$v/bin/python" scripts/download_tagger.py
+    bash deploy/systemd.sh tagger
+    exit 0
+fi
 venv_args=()
 if [[ "$role" == worker && "${NATIVE_ENGINE:-0}" == 1 && "${USE_SYSTEM_TORCH:-0}" == 1 ]]; then
     venv_args+=(--system-site-packages)

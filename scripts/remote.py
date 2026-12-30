@@ -197,6 +197,11 @@ elif op in (
         "GEOMETRY_PROFILE",
         "SEARCH_ROOT",
         "LIBRARY_ORIGIN",
+        "TAGGER_TOKEN",
+        "TAGGER_API_URL",
+        "TAGGER_ROOT",
+        "TAGGER_DEVICE",
+        "TAGGER_IDLE_SECONDS",
         "QA_SAMPLE",
         "QUICK_MODEL",
         "FINE_MODEL",
@@ -221,6 +226,10 @@ elif op in (
         "accept": base | {"API_KEY", "API_PORT"},
     }.get(op, base | tos_keys | core)
     conf = {k: v for k, v in cfg.items() if k in allowed}
+    if op in {"production_check", "release_check"} and os.getenv("QA_TAGGER") == "1":
+        conf["QA_TAGGER"] = "1"
+        if os.getenv("QA_EXPECT_TAG"):
+            conf["QA_EXPECT_TAG"] = os.environ["QA_EXPECT_TAG"]
     if op in {"production_check", "release_check"} and os.getenv("QA_SAMPLE"):
         conf["QA_SAMPLE"] = os.environ["QA_SAMPLE"]
     if op in {"production_check", "release_check", "test"} and os.getenv(

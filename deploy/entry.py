@@ -31,6 +31,11 @@ if action == "release_check":
         os.environ["HY3D_ENGINE_ROOT"] = str(
             Path(os.environ["HY3D_ENGINE_ROOT"]).resolve()
         )
+    if os.environ.get("QA_TAGGER") == "1":
+        os.environ["TAGGER_ROOT"] = str(
+            Path(os.environ.get("TAGGER_ROOT") or "var/tagger/models").resolve()
+        )
+        os.environ["QA_TAGGER_PYTHON"] = str(Path.cwd() / "var/tagger/venv/bin/python")
     sample = Path(os.environ.get("QA_SAMPLE", "../hydual/samples/demo.png")).resolve()
     with tempfile.TemporaryDirectory(dir="var") as temp:
         app = Path(temp).resolve()

@@ -79,6 +79,14 @@ def validate():
                         or len(entry.get("secret", "")) < 24
                     ):
                         raise ValueError("webhook configuration")
+    tagger = E.get("TAGGER_TOKEN")
+    if tagger and (
+        len(tagger) < 24
+        or tagger in seen
+        or tagger == E.get("OPS_TOKEN")
+        or any(t.isspace() for t in tagger)
+    ):
+        raise ValueError("invalid tagger token")
     if E.get("OPS_TOKEN") and (E["OPS_TOKEN"] in seen or len(E["OPS_TOKEN"]) < 24):
         raise ValueError("ops token")
 

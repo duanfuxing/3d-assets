@@ -75,3 +75,14 @@ CREATE TABLE IF NOT EXISTS asset_search(
  version text PRIMARY KEY REFERENCES versions(id) ON DELETE CASCADE,
  encoder text NOT NULL, embedding real[] NOT NULL CHECK(cardinality(embedding)=512)
 );
+
+CREATE TABLE IF NOT EXISTS asset_tagging(
+ version text PRIMARY KEY REFERENCES versions(id) ON DELETE CASCADE,
+ state text NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','running','completed','failed')),
+ attempts integer NOT NULL DEFAULT 0, due timestamptz NOT NULL DEFAULT now(),
+ lease text, expires timestamptz, error text, model text,
+ labels jsonb, keywords text[] NOT NULL DEFAULT '{}',
+ updated timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS asset_tagging_pending ON asset_tagging(due) WHERE state='queued';
+CREATE INDEX IF NOT EXISTS asset_tagging_leases ON asset_tagging(expires) WHERE state='running';

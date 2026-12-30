@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Generate systemd units without replacing existing host services.
 set -euo pipefail
-role=${1:?api, worker or backup}
-case "$role" in api|worker|backup) ;; *) exit 2 ;; esac
+role=${1:?api, worker, tagger or backup}
+case "$role" in api|worker|tagger|backup) ;; *) exit 2 ;; esac
 root=${ASSET_ROOT:-/opt/3d-asset-service/current}
 user=${ASSET_USER:-asset3d}
 [[ "$root" =~ ^/[a-zA-Z0-9_./-]+$ && "$user" =~ ^[a-z_][a-z0-9_-]+$ ]] || exit 2
 mkdir -p var/units
 file=var/units/asset3d-$role.service
+python_path="$root/.venv/bin/python"
+if [[ "$role" == tagger ]]; then python_path="$root/var/tagger/venv/bin/python"; fi
 cat > "$file" <<EOF
 [Unit]
 Description=3D Asset Service ($role)
@@ -19,7 +21,7 @@ StartLimitBurst=6
 [Service]
 User=$user
 WorkingDirectory=$root
-ExecStart=$root/.venv/bin/python $root/deploy/production.py $role /run/secrets/asset3d-$role
+ExecStart=$python_path $root/deploy/production.py $role /run/secrets/asset3d-$role
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=full

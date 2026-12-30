@@ -132,6 +132,8 @@ try:
             REDIS_PREFIX="asset3d:" + schema + ":",
             DATABASE_URL=E["DATABASE_URL"] + "?options=-csearch_path%3D" + schema,
         )
+        if E.get("QA_TAGGER") == "1":
+            api["TAGGER_TOKEN"] = d.uid()
         worker = dict(
             PATH=E["PATH"],
             WORKER_API_URL=base,
@@ -365,6 +367,65 @@ try:
                         "private label, source reuse, vector lookup, isolation OK",
                         flush=True,
                     )
+                expected_hit = None
+                if E.get("QA_TAGGER") == "1":
+                    tagging_url = asset + "/tagging"
+                    state = call(tagging_url)
+                    assert (
+                        state["state"] == "queued"
+                        and state["version"] == item["preferred"]
+                    )
+                    call(tagging_url, two, code=404)
+                    call("/internal/tagging/jobs/claim", node, "POST", 401, json={})
+                    tagenv = dict(
+                        PATH=E["PATH"],
+                        LANG="C.UTF-8",
+                        OMP_NUM_THREADS="8",
+                        PYTHONPATH=str(Path("src").resolve()),
+                        TAGGER_TOKEN=api["TAGGER_TOKEN"],
+                        TAGGER_API_URL=base,
+                        TAGGER_DEVICE="cpu",
+                        REQUESTS_CA_BUNDLE=str(cert),
+                        TAGGER_ROOT=E.get("TAGGER_ROOT") or "var/tagger/models",
+                    )
+                    subprocess.run(
+                        [
+                            E.get("QA_TAGGER_PYTHON") or "var/tagger/venv/bin/python",
+                            "-m",
+                            "asset_service.tagger",
+                            "--once",
+                        ],
+                        env=tagenv,
+                        check=True,
+                        timeout=540,
+                    )
+                    done = call(tagging_url)
+                    assert (
+                        done["state"] == "completed"
+                        and done["version"] == item["preferred"]
+                    )
+                    assert call(asset)["tags"] == ["桌椅"]
+                    label = done["labels"]["name"]
+                    assert (
+                        call("/v1/assets", params={"q": label})["items"][0]["id"]
+                        == t["asset_id"]
+                    )
+                    params = {"scope": "tenant", "q": label}
+                    matched = call("/v1/search", params=params)["items"][0]
+                    assert (
+                        label in matched["auto_tags"] and matched["id"] == t["asset_id"]
+                    )
+                    assert not call("/v1/search", two, params=params)["items"]
+                    if E.get("QA_EXPECT_TAG"):
+                        params["q"] = E["QA_EXPECT_TAG"]
+                        expected_hit = any(
+                            r["id"] == t["asset_id"] and r["match"] == "auto_tag"
+                            for r in call("/v1/search", params=params)["items"]
+                        )
+                    print(
+                        "asynchronous tagger, preferred version, searchable labels and isolation OK",
+                        flush=True,
+                    )
                 call(asset, two, "DELETE", 404)
                 call(asset, one, "DELETE", 202)
 
@@ -381,6 +442,15 @@ try:
                             == 0
                         )
 
+                if E.get("QA_TAGGER") == "1":
+                    with d.psycopg.connect(api["DATABASE_URL"]) as c:
+                        assert (
+                            c.execute("SELECT count(*) FROM asset_tagging").fetchone()[
+                                0
+                            ]
+                            == 0
+                        )
+
                 def clean():
                     with d.psycopg.connect(api["DATABASE_URL"]) as c:
                         return (
@@ -391,6 +461,9 @@ try:
                         )
 
                 eventually(clean)
+                if expected_hit is not None:
+                    assert expected_hit, "expected query did not match automatic labels"
+                    print("expected query matched via automatic labels", flush=True)
                 print(
                     "HTTPS worker, tenant isolation, pause, edit, public model and cleanup OK"
                 )

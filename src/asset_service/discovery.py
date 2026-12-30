@@ -169,11 +169,22 @@ def infer(text):
 
 def match_text(text, inferred, row):
     direct = lexical(text, row)
-    if direct or not inferred:
+    if direct:
         return direct
-    hint = lexical(inferred, row)
-    if hint and hint[1] != "keyword":
-        return (0.89, "intent")
+    if inferred:
+        hint = lexical(inferred, row)
+        if hint and hint[1] != "keyword":
+            return (0.89, "intent")
+    if text and row.get("auto_tags"):
+        # Generated labels can surface suggestions but never authorize reuse.
+        words = [clean(word) for word in row["auto_tags"]]
+        if text in words:
+            return (0.90, "auto_tag")
+        concept = inferred or SYNONYMS.get(text)
+        if concept and any(SYNONYMS.get(w, w) == concept for w in words):
+            return (0.88, "auto_tag")
+        if len(text) > 1 and any(text in w for w in words):
+            return (0.86, "auto_tag")
     return None
 
 
@@ -305,11 +316,12 @@ def private_rows(tenant, store, vector):
         )
         args = [json.dumps(vector.tolist())] if use_pg else []
         rows = c.execute(
-            """SELECT a.id,a.name,a.tags,a.digest,v.id AS version,v.mode,v.manifest->'files' AS files,"""
+            """SELECT a.id,a.name,a.tags,a.digest,j.keywords,v.id AS version,v.mode,v.manifest->'files' AS files,"""
             + expr
             + """
             FROM assets a JOIN versions v ON v.id=a.preferred AND v.asset=a.id
             LEFT JOIN asset_search s ON s.version=v.id AND s.encoder=%s
+            LEFT JOIN asset_tagging j ON j.version=v.id AND j.state='completed'
             WHERE a.tenant=%s AND a.deleted IS NULL""",
             args + [VERSION, tenant],
         ).fetchall()
@@ -328,6 +340,7 @@ def private_rows(tenant, store, vector):
                 id=r["id"],
                 name=r["name"],
                 tags=r["tags"],
+                auto_tags=r["keywords"] or [],
                 version_id=r["version"],
                 mode=r["mode"],
                 urls=urls,
