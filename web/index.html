@@ -162,7 +162,7 @@ async function enableDiscovery(){
   const data=await api('library/categories')
   await customElements.whenDefined('model-viewer')
   customElements.get('model-viewer').meshoptDecoderLocation='/meshopt.js'
-  for(const x of data.items)$('group').add(new Option(x.name+' · '+x.count,x.id))
+  for(const x of data.items)$('group').add(new Option((x.hint||x.name)+' · '+x.count,x.id))
   $('reuseOption').hidden=false;$('discovery').hidden=false;$('found').textContent='公共库 '+data.total+' 件 · 输入关键词可同时查找自己的资产'
  }catch(e){if(e.message!=='library_not_ready')error(e)}
 }
@@ -203,7 +203,7 @@ async function lookup(type,offset=0){
  if(type==='image'){
   const files=$('file').files
   if(files.length!==1)throw Error('请先在上方选择一张参考图')
-  body=new FormData();body.set('image',files[0]);route='search/image'
+  body=new FormData();body.set('image',files[0]);if(q)body.set('q',q);route='search/image'
  }else{
   if(q&&!group)route='search?q='+encodeURIComponent(q)
   else route+='&q='+encodeURIComponent(q)
@@ -216,11 +216,12 @@ async function lookup(type,offset=0){
  for(const x of result.items){
   const b=document.createElement('button'),img=document.createElement('img')
   img.loading='lazy';img.alt='';img.src=x.urls.thumbnail;b.title=x.id
-  b.append(img,document.createTextNode((x.source==='tenant'?'我的 · ':'')+x.name))
+  b.append(img,document.createTextNode((x.source==='tenant'?'我的 · ':'')+x.name+(x.category_hint?' · '+x.category_hint:'')))
   b.onclick=()=>pick(x).catch(error);$('matches').append(b)
  }
  $('found').textContent=result.total?'找到 '+result.total+' 件，已显示 '+$('matches').childElementCount+' 件':'未找到，可上传参考图生成'
- if(type==='image')$('found').textContent='相似候选 '+result.items.length+' 件 · 未提交生成'
+ if(type==='image')$('found').textContent=(q?'图文候选 ':'相似候选 ')+result.items.length+' 件 · 未提交生成'
+ if(result.items[0]?.ambiguous)$('found').textContent+=' · 存在相近或同名道具，请核对后选择'
  continuation=()=>lookup(type,result.next);$('nextHits').hidden=type==='image'||result.next==null
 }
 action('lookupBtn',()=>lookup('text'))

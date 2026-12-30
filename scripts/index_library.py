@@ -23,6 +23,7 @@ from asset_service.semantic import (
     WEIGHTS,
     Encoder,
     digest,
+    thumbnail_profiles,
 )
 from asset_service.storage import origin
 
@@ -77,6 +78,7 @@ def build(root, base, mirror, threads):
     with tarfile.open(decoder) as tar:
         for name in ("meshopt_decoder.js", "LICENSE.md"):
             (root / name).write_bytes(tar.extractfile("package/" + name).read())
+    vectors = []
     if (root / "library.npz").exists():
         with np.load(root / "library.npz", allow_pickle=False) as previous:
             if (
@@ -84,19 +86,32 @@ def build(root, base, mirror, threads):
                 and str(previous["catalog"]) == CATALOG
                 and previous["vectors"].shape == (len(rows), 512)
             ):
-                print("verified existing index", len(rows))
-                return
-    encoder = Encoder(root, threads)
-    vectors = []
-    # Dynamic quantization uses per-batch ranges. Keep single-image queries reproducible.
-    for i, r in enumerate(rows):
-        with Image.open(root / r["thumbnail"]) as im:
-            vectors.append(encoder.image(im))
-        if (i + 1) % 250 == 0:
-            print("encoded", i + 1, flush=True)
+                if (
+                    "profiles" in previous
+                    and previous["profiles"].shape == (len(rows), 1024)
+                    and previous["profiles"].dtype == np.uint8
+                ):
+                    print("verified existing index", len(rows))
+                    return
+                vectors = previous["vectors"]
+    if not len(vectors):
+        encoder = Encoder(root, threads)
+        # Dynamic quantization uses per-batch ranges. Keep single-image queries reproducible.
+        for i, r in enumerate(rows):
+            with Image.open(root / r["thumbnail"]) as im:
+                vectors.append(encoder.image(im))
+            if (i + 1) % 250 == 0:
+                print("encoded", i + 1, flush=True)
+    profiles = thumbnail_profiles(root, rows)
     f = root / "library.tmp"
     with f.open("wb") as out:
-        np.savez(out, vectors=np.stack(vectors), catalog=CATALOG, encoder=VERSION)
+        np.savez(
+            out,
+            vectors=np.stack(vectors),
+            catalog=CATALOG,
+            encoder=VERSION,
+            profiles=profiles,
+        )
     f.replace(root / "library.npz")
     print("library ready", len(rows), flush=True)
 

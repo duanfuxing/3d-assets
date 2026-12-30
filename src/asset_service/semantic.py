@@ -31,6 +31,26 @@ def normalize(x):
     return x / norm
 
 
+def profile(image):
+    """Small luminance map for detecting rescaled copies of known thumbnails."""
+    im = image.convert("RGBA")
+    gray = Image.alpha_composite(Image.new("RGBA", im.size, "white"), im).convert("L")
+    return np.asarray(
+        gray.resize((32, 32), Image.Resampling.LANCZOS), dtype=np.uint8
+    ).ravel()
+
+
+def thumbnail_profiles(root, rows):
+    values = []
+    for row in rows:
+        path = root / row["thumbnail"]
+        if digest(path) != row["thumbnail_sha256"]:
+            raise ValueError("thumbnail checksum mismatch")
+        with Image.open(path) as im:
+            values.append(profile(im))
+    return np.stack(values)
+
+
 def pixels(image):
     im = image.convert("RGBA")
     im = Image.alpha_composite(Image.new("RGBA", im.size, "white"), im).convert("RGB")

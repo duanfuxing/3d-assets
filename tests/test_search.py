@@ -197,3 +197,103 @@ def test_pinned_files_and_invalid_vectors(tmp_path):
         search.Library(tmp_path, "https://example.org")
     with pytest.raises(ValueError):
         normalize(np.zeros(512))
+
+
+@pytest.mark.parametrize(
+    "query,expected",
+    [
+        ("能煮开水的厨房家电", "kitchenware_kettle_a"),
+        ("可以烧水的厨房电器", "kitchenware_kettle_a"),
+        ("会议室里用的椅子", "chair_office_black"),
+        ("坐着打游戏的椅子", "chair_office_black"),
+    ],
+)
+def test_scene_candidates_are_not_assumed_exact(http, query, expected):
+    c, _ = http
+    result = c.post("/v1/resolve", data={"q": query}).json()
+    assert result["candidates"][0]["id"] == expected
+    assert result["action"] == "candidates"
+
+
+def test_duplicate_thumbnail_and_conflicting_text(http):
+    c, lib = http
+    sha = d.digest(png()["image"][1])
+    lib.hashes[sha] = {lib.rows[0]["id"], lib.rows[1]["id"]}
+    result = c.post("/v1/resolve", files=png()).json()
+    assert result["action"] == "candidates"
+    assert [r["match"] for r in result["candidates"][:2]] == ["image_digest"] * 2
+    lib.hashes[sha] = {lib.rows[1]["id"]}
+    assert (
+        c.post("/v1/resolve", files=png(), data={"q": "办公椅"}).json()["item"] is None
+    )
+    assert (
+        c.post("/v1/resolve", files=png(), data={"q": "水壶"}).json()["action"]
+        == "matched"
+    )
+
+
+def test_reject_close_and_weak_visual_matches(http):
+    c, lib = http
+    lib.vectors[0] = lib.vectors[1]
+    assert c.post("/v1/resolve", files=png()).json()["action"] == "candidates"
+    lib.vectors[0] *= 0
+    lib.vectors[1] *= 0.952
+    assert c.post("/v1/resolve", files=png()).json()["action"] == "candidates"
+
+
+def test_duplicate_category_names_require_confirmation(http):
+    c, lib = http
+    for row in lib.rows[:2]:
+        row.update(name="托盘", category_zh="托盘")
+    result = c.post("/v1/resolve", data={"q": "托盘"}).json()
+    assert result["action"] == "candidates"
+    assert len({x["category"] for x in result["candidates"][:2]}) == 2
+
+
+def test_isolated_semantic_noise_and_word_boundaries(http):
+    c, lib = http
+    lib.vectors[2] *= 0.47
+    assert (
+        c.post("/v1/resolve", data={"q": "不存在的道具"}).json()["action"]
+        == "not_found"
+    )
+    for q, key in [("椅子", "wheelchair_mobile"), ("书桌", "computer_desktop")]:
+        assert search.lexical(q, dict(name="其他", id=key, tags=[])) is None
+
+
+def test_uncertain_semantics_need_corroboration(http):
+    c, lib = http
+    lib.vectors[0] = lib.vectors[2] * 0.46
+    lib.vectors[1] = lib.vectors[2] * 0.45
+    lib.vectors[2] *= 0
+    assert not c.get("/v1/search?q=未知物件").json()["items"]
+    lib.rows[1]["id"] = "chair_office_2"
+    result = c.post("/v1/resolve", data={"q": "未知物件"}).json()
+    assert result["action"] == "candidates"
+
+
+def test_image_text_rerank_does_not_hide_visual_ambiguity(http):
+    c, lib = http
+    lib.vectors[0] = lib.vectors[1] * 0.98
+    res = c.post("/v1/search/image", files=png(), data={"q": "办公椅"}).json()
+    assert res["items"][0]["id"] == lib.rows[0]["id"]
+    assert (
+        c.post("/v1/resolve", files=png(), data={"q": "办公椅"}).json()["item"] is None
+    )
+
+
+def test_image_profile_beats_semantic_confusion(http):
+    c, lib = http
+    pixels = np.tile(np.arange(100, dtype=np.uint8) * 2, (100, 1))
+    im = Image.fromarray(pixels)
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=60)
+    lib.profiles = np.stack([search.profile(im), np.zeros(1024), np.ones(1024)])
+    lib.vectors[0] = lib.vectors[1] * 0.87
+    result = c.post("/v1/resolve", files={"image": ("q.jpg", buf.getvalue())}).json()
+    assert result["item"]["id"] == lib.rows[0]["id"]
+    lib.profiles[1] = lib.profiles[0]
+    assert (
+        c.post("/v1/resolve", files={"image": ("q.jpg", buf.getvalue())}).json()["item"]
+        is None
+    )

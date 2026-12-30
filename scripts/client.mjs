@@ -21,9 +21,10 @@ export class AssetClient {
   search(q,{scope='all',offset=0,limit=20}={}){
     return this.request('search?'+new URLSearchParams({q,scope,offset,limit}))
   }
-  similar(image,{scope='all',limit=12,signal}={}){
+  similar(image,{q='',scope='all',limit=12,signal}={}){
     const body=new FormData()
     body.set('image',image,'source')
+    if(q)body.set('q',q)
     body.set('scope',scope)
     body.set('limit',String(limit))
     return this.request('search/image',{method:'POST',body,signal})
