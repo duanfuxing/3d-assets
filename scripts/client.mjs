@@ -14,6 +14,26 @@ export class AssetClient {
     if (!response.ok) throw Object.assign(Error(data.code),{status:response.status,requestId:data.request_id})
     return data
   }
+  categories(){return this.request('library/categories')}
+  library({q='',category='',offset=0,limit=30}={}){
+    return this.request('library?'+new URLSearchParams({q,category,offset,limit}))
+  }
+  search(q,{scope='all',offset=0,limit=20}={}){
+    return this.request('search?'+new URLSearchParams({q,scope,offset,limit}))
+  }
+  similar(image,{scope='all',limit=12,signal}={}){
+    const body=new FormData()
+    body.set('image',image,'source')
+    body.set('scope',scope)
+    body.set('limit',String(limit))
+    return this.request('search/image',{method:'POST',body,signal})
+  }
+  resolve({q='',image,generateIfMissing=false,mode='quick',name='',height=1,seed=42,idempotencyKey,signal}={}){
+    const body=new FormData()
+    if(image)body.set('image',image,'source')
+    for(const [k,v] of Object.entries({q,generate_if_missing:generateIfMissing,mode,name,height_m:height,seed}))body.set(k,String(v))
+    return this.request('resolve',{method:'POST',body,idempotencyKey,signal})
+  }
   submit(image,{name='道具',height=1,seed=42,mode='quick',idempotencyKey,signal}={}) {
     const body = new FormData()
     body.set('image',image,'source')

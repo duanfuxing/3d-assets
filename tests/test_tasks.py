@@ -164,6 +164,7 @@ def test_partial_upload(monkeypatch, failure):
     from asset_service import api
 
     monkeypatch.setenv("WORKER_ID", "gpu")
+    monkeypatch.setattr(api.discovery, "library", lambda: None)
     monkeypatch.setattr(api, "previews", lambda mesh: (b"a", b"b"))
     monkeypatch.setattr(api, "inspect_glb", lambda data, h: (None, {"faces": 8000}))
     test = d.submit(

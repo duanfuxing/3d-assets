@@ -31,6 +31,9 @@ if [[ "$role" == worker && "${NATIVE_ENGINE:-0}" == 1 ]]; then
         .venv/bin/python scripts/download_models.py --mode "${HY3D_MODE:-all}"
     fi
 fi
+if [[ "$role" == api && -n "${LIBRARY_ORIGIN:-}" ]]; then
+    .venv/bin/python scripts/index_library.py --origin "$LIBRARY_ORIGIN"
+fi
 bash deploy/systemd.sh "$role"
 if [[ "$role" == backup ]]; then
     command -v pg_dump

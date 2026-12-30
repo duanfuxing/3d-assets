@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from . import db as d
+from . import discovery
 from . import operations as ops
 from . import principals as acl
 from .geometry import (
@@ -162,6 +163,7 @@ async def lifespan(app):
         raise RuntimeError("configuration differs from active HY3D backend")
     d.migrate()
     store()
+    discovery.library()
     stop = threading.Event()
     t = threading.Thread(target=maintain, args=(stop,), daemon=True)
     t.start()
@@ -256,6 +258,14 @@ def viewer():
     )
 
 
+@app.get("/meshopt.js", include_in_schema=False)
+def meshopt():
+    root = Path(E.get("SEARCH_ROOT") or "var/search")
+    if not (root / "meshopt_decoder.js").is_file():
+        raise d.Problem(404, "not_found")
+    return FileResponse(root / "meshopt_decoder.js", media_type="text/javascript")
+
+
 @app.get("/v1/health")
 def health():
     with d.db() as c:
@@ -348,6 +358,9 @@ def create(
         upload,
         name=name,
     )
+
+
+app.include_router(discovery.router(client, store, create))
 
 
 @app.get("/v1/tasks/{key}")
@@ -509,6 +522,10 @@ def delete(key: str, tenant=Depends(client)):
         c.execute(
             "INSERT INTO audit_events(owner,action,target) VALUES(%s,'delete',%s)",
             (tenant, key),
+        )
+        c.execute(
+            "DELETE FROM asset_search WHERE version IN (SELECT id FROM versions WHERE asset=%s)",
+            (key,),
         )
         c.execute("UPDATE assets SET deleted=now() WHERE id=%s", (key,))
         c.execute(
@@ -701,6 +718,8 @@ def publish(
     except Exception as e:
         log.warning("invalid glb %s %s", key, type(e).__name__)
         raise d.Problem(422, "invalid_glb")
+    lib = discovery.library()
+    vector = lib.encoder.image(inspect_image(thumb)[0]) if lib else None
     d.pulse(key, lease, "uploading")
     files = {
         "model": ("model.glb", data),
@@ -753,6 +772,8 @@ def publish(
             "INSERT INTO versions(id,task,asset,mode,manifest) VALUES(%s,%s,%s,%s,%s)",
             (lease, key, asset, t["mode"], d.J(manifest)),
         )
+        if vector is not None:
+            discovery.save_vector(c, lease, vector)
         c.execute(
             """UPDATE assets SET preferred=%s WHERE id=%s AND (
             preferred IS NULL OR %s='hd' OR (%s='fine' AND NOT EXISTS(

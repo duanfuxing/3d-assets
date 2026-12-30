@@ -77,6 +77,8 @@ def start(kind):
                 "STORAGE_BACKEND",
                 "MAX_UPLOAD_BYTES",
                 "GEOMETRY_PROFILE",
+                "SEARCH_ROOT",
+                "LIBRARY_ORIGIN",
             ]
         )
         keys.update(

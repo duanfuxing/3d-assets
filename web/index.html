@@ -23,6 +23,10 @@ model-viewer{width:100%;height:clamp(320px,51vh,620px);border-radius:12px;backgr
 [hidden]{display:none!important}#title{overflow-wrap:anywhere}
 @media(max-width:740px){main{display:flex;flex-direction:column}aside{display:contents}form,#panel{background:white;padding:14px;border-radius:12px}#panel{order:3}section{padding:12px}}
 summary{cursor:pointer;font-size:16px;font-weight:650;margin:8px 0}#assets{display:grid;gap:5px;margin:8px 0;max-height:220px;overflow:auto}#assets button{overflow-wrap:anywhere;text-align:left}#remove{color:#a43729}#edit{display:flex;gap:8px;flex-wrap:wrap}#edit input{flex:1 1 135px;min-width:0}
+#matches{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;max-height:375px;overflow:auto}
+#matches button{padding:6px;text-align:left;overflow-wrap:anywhere;font-size:13px}
+#matches img{display:block;width:100%;aspect-ratio:1;object-fit:cover;border-radius:6px;background:#eceff3;margin-bottom:6px}
+#lookup{display:grid;gap:8px}#lookup .row button{flex:none}#libraryPic{width:100%;max-height:480px;object-fit:contain;background:#898989;border-radius:12px}
 </style>
 <script type="module" src="/viewer.js"></script>
 <header><h1>妙笔　/　3D 道具库</h1><span id="queue"></span><button hidden id="logout">退出</button></header>
@@ -39,14 +43,21 @@ summary{cursor:pointer;font-size:16px;font-weight:650;margin:8px 0}#assets{displ
 <label>生成模式<select id="mode" name="mode" required></select></label>
 <div class="row"><label>高度（米）<input type="number" name="height_m" min=".01" max="100" step=".01" value="1" required></label><label>种子<input name="seed" type="number" value="42" min="0" max="2147483647" required></label></div>
 <small>生成的模型、预览和元数据可通过链接公开读取。</small>
+<label hidden id="reuseOption"><input style="width:auto" type="checkbox" id="preferExisting"> 单图优先复用相似模型，未命中再生成<br><small>命中后沿用已有版本和尺寸。需要指定精度时请保持关闭。</small></label>
 <button class="blue" id="generate">提交生成</button>
 </form>
-<div id="panel"><details open><summary>资产库</summary><div class="row"><input type="search" id="search" placeholder="按名称搜索"><button id="find">查找</button></div><div id="assets"></div><button hidden id="more">下一页</button></details><br><nav><h2>最近任务</h2><button id="refresh">刷新</button></nav><br><div id="history"></div></div>
+<div id="panel"><details id="discovery" hidden open><summary>找现成道具</summary>
+<div id="lookup"><div class="row"><input id="query" type="search" maxlength="120" placeholder="办公椅、水壶、床头灯…" aria-label="搜索公共和我的道具"><button id="lookupBtn">搜索</button></div>
+<select id="group" aria-label="浏览公共分类"><option value="">全部公共分类</option></select>
+<button id="similar">用上方已选图片找相似道具</button>
+<small id="found" role="status"></small><div id="matches"></div><button id="nextHits" hidden>加载更多</button>
+<small>公共模型来自 NVIDIA，CodePawl 转换，已去贴图。<a href="https://creativecommons.org/licenses/by/4.0/deed.zh-hans" target="_blank" rel="noopener">CC BY 4.0</a></small></div></details>
+<details open><summary>资产库</summary><div class="row"><input type="search" id="search" placeholder="按名称搜索"><button id="find">查找</button></div><div id="assets"></div><button hidden id="more">下一页</button></details><br><nav><h2>最近任务</h2><button id="refresh">刷新</button></nav><br><div id="history"></div></div>
 </aside>
 <section>
 <nav><h2 id="title">模型预览</h2><article id="versions"></article></nav>
 <nav><span id="taskStatus">提交图片，或从最近任务打开道具</span><article><button hidden id="cancel">取消任务</button><button hidden id="retry">重试</button></article></nav>
-<model-viewer id="viewer" alt="道具白模" camera-controls shadow-intensity=".55" exposure="1.22" environment-image="neutral" interaction-prompt="none"></model-viewer>
+<img id="libraryPic" hidden alt="公共道具预览"><model-viewer id="viewer" alt="道具白模" camera-controls shadow-intensity=".55" exposure="1.22" environment-image="neutral" interaction-prompt="none"></model-viewer>
 <nav><span id="info">拖动旋转 · 滚轮缩放</span><article><button hidden id="refine" class="blue">生成精细版</button><button hidden id="hd" class="blue">生成高清版</button><a id="save" hidden>下载 GLB</a></article></nav>
 <img hidden id="strip" alt="四个方向的预览">
 <article id="links"></article>
@@ -109,6 +120,7 @@ async function show(a,v){
  const link=document.createElement('a');link.href=v.urls[k];link.target='_blank';link.rel='noopener noreferrer';link.textContent=label;$('links').append(link)}
 }
 async function openTask(id){
+ $('libraryPic').hidden=true;$('viewer').hidden=false
  $('msg').textContent=''
  active='';$('edit').hidden=true
  clearTimeout(timer);selected=id;versionId='';location.hash=id
@@ -139,10 +151,83 @@ action('access',async()=>{
  $('mode').replaceChildren(...modes.map(m=>new Option(labels[m.mode]+' · '+(m.mode==='quick'?'2mini Turbo':'2.1')+' · '+m.steps+' 步 · '+m.resolution,m.mode)))
  const tasks=await historyList()
  $('token').value='';$('desk').hidden=false;$('access').hidden=true;$('logout').hidden=false
+ await enableDiscovery()
  const hash=location.hash.slice(1)
  if(/^[a-f0-9]{32}$/.test(hash))await openTask(hash)
  else if(tasks.length)await openTask(tasks[0].id)
 },'onsubmit')
+let lookupSeq=0,continuation
+async function enableDiscovery(){
+ try{
+  const data=await api('library/categories')
+  await customElements.whenDefined('model-viewer')
+  customElements.get('model-viewer').meshoptDecoderLocation='/meshopt.js'
+  for(const x of data.items)$('group').add(new Option(x.name+' · '+x.count,x.id))
+  $('reuseOption').hidden=false;$('discovery').hidden=false;$('found').textContent='公共库 '+data.total+' 件 · 输入关键词可同时查找自己的资产'
+ }catch(e){if(e.message!=='library_not_ready')error(e)}
+}
+async function pick(x){
+ if(x.source==='tenant'){
+  const a=await api('assets/'+x.id)
+  return openTask(a.versions.find(v=>v.id===a.preferred).task)
+ }
+ clearTimeout(timer);active='';selected='';location.hash=''
+ const token=versionId='library/'+x.id
+ $('title').textContent=x.name;$('taskStatus').textContent=x.id
+ $('info').textContent=x.triangles.toLocaleString()+' 面 · '+(x.bytes/1e6).toFixed(2)+' MB · '+x.size_m.map(n=>n.toFixed(3)).join(' × ')+' 米'
+ for(const k of ['edit','cancel','refine','hd','retry','save','strip'])$(k).hidden=true
+ $('links').replaceChildren();$('versions').replaceChildren()
+ $('viewer').removeAttribute('src');$('viewer').hidden=true
+ $('libraryPic').src=x.urls.thumbnail;$('libraryPic').hidden=false
+ if(blob){URL.revokeObjectURL(blob);blob=''}
+ const add=(href,text)=>{const a=document.createElement('a');a.textContent=text;a.href=href;a.target='_blank';a.rel='noopener noreferrer';$('links').append(a)}
+ add(x.urls.model,'完整 GLB');add(x.notice,'署名与来源')
+ if(x.parts.length){
+  $('taskStatus').textContent='组合模型 · 请按坐标分件导入'
+  x.parts.forEach((part,i)=>add(part.model,'分件 '+(i+1)+'　XYZ '+part.position_m.map(n=>n.toFixed(5)).join(', ')+' 米'))
+  return
+ }
+ const file=await api(token+'/model.glb')
+ if(versionId!==token)return
+ blob=URL.createObjectURL(file);$('viewer').src=blob;$('viewer').hidden=false;$('libraryPic').hidden=true
+ $('save').download=x.id+'.glb';$('save').href=blob;$('save').hidden=false
+}
+$('viewer').addEventListener('error',()=>{
+ if(!versionId.startsWith('library/'))return
+ $('viewer').hidden=true;$('libraryPic').hidden=false;$('msg').textContent='无法加载交互预览，已显示缩略图。'
+})
+async function lookup(type,offset=0){
+ const seq=++lookupSeq
+ const q=$('query').value.trim(),group=$('group').value
+ let body,route='library?category='+encodeURIComponent(group)
+ if(type==='image'){
+  const files=$('file').files
+  if(files.length!==1)throw Error('请先在上方选择一张参考图')
+  body=new FormData();body.set('image',files[0]);route='search/image'
+ }else{
+  if(q&&!group)route='search?q='+encodeURIComponent(q)
+  else route+='&q='+encodeURIComponent(q)
+  route+='&offset='+offset+'&limit=12'
+ }
+ if(!offset)$('matches').replaceChildren()
+ $('found').textContent='查找中…';$('nextHits').hidden=true
+ const result=await api(route,body?'POST':'GET',body)
+ if(seq!==lookupSeq)return
+ for(const x of result.items){
+  const b=document.createElement('button'),img=document.createElement('img')
+  img.loading='lazy';img.alt='';img.src=x.urls.thumbnail;b.title=x.id
+  b.append(img,document.createTextNode((x.source==='tenant'?'我的 · ':'')+x.name))
+  b.onclick=()=>pick(x).catch(error);$('matches').append(b)
+ }
+ $('found').textContent=result.total?'找到 '+result.total+' 件，已显示 '+$('matches').childElementCount+' 件':'未找到，可上传参考图生成'
+ if(type==='image')$('found').textContent='相似候选 '+result.items.length+' 件 · 未提交生成'
+ continuation=()=>lookup(type,result.next);$('nextHits').hidden=type==='image'||result.next==null
+}
+action('lookupBtn',()=>lookup('text'))
+action('similar',()=>lookup('image'))
+action('nextHits',()=>continuation())
+$('group').onchange=()=>lookup('text').catch(error)
+$('query').onkeydown=e=>{if(e.key==='Enter')$('lookupBtn').click()}
 let active='',next=''
 async function library(cursor=''){
  const page=await api('assets?q='+encodeURIComponent($('search').value)+'&limit=12&cursor='+cursor)
@@ -171,9 +256,21 @@ action('remove',async()=>{
  for(const k of ['info','links','versions'])$(k).replaceChildren()
  $('title').textContent='模型预览';$('taskStatus').textContent='已删除';await historyList()
 })
+$('preferExisting').onchange=()=>$('generate').textContent=$('preferExisting').checked?'先查库，未命中再生成':'提交生成'
 action('upload',async()=>{
  const images=Array.from($('file').files)
  const base=new FormData($('upload'))
+ if($('preferExisting').checked){
+  if(images.length!==1)throw Error('自动复用仅支持一张参考图。批量生成请取消勾选。')
+  base.set('generate_if_missing','true')
+  const result=await api('resolve','POST',base)
+  if(result.action==='matched'){
+   await pick(result.item)
+   $('msg').textContent='已复用现有模型，未提交生成任务。'
+   return
+  }
+  return run(result.task)
+ }
  const failed=[]
  let last
  for(const [i,file] of images.entries()){

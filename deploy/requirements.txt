@@ -13,3 +13,5 @@ tos==2.9.3
 trimesh==4.12.2
 uvicorn==0.35.0
 cryptography>=42.0.5
+tokenizers==0.21.4
+huggingface-hub==0.28.1

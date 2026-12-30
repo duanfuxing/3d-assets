@@ -70,3 +70,8 @@ CREATE TABLE IF NOT EXISTS admissions(
  tenant text PRIMARY KEY, minute timestamptz NOT NULL, requests integer NOT NULL);
 CREATE TABLE IF NOT EXISTS dispatch(
  tenant text,mode text,last_run timestamptz NOT NULL,PRIMARY KEY(tenant,mode));
+
+CREATE TABLE IF NOT EXISTS asset_search(
+ version text PRIMARY KEY REFERENCES versions(id) ON DELETE CASCADE,
+ encoder text NOT NULL, embedding real[] NOT NULL CHECK(cardinality(embedding)=512)
+);

@@ -173,6 +173,8 @@ def child_env(role):
             "ALERT_WEBHOOK",
             "STORAGE_BACKEND",
             "GEOMETRY_PROFILE",
+            "LIBRARY_ORIGIN",
+            "SEARCH_ROOT",
             "MAX_IMAGE_PIXELS",
             "MAX_UPLOAD_BYTES",
         }

@@ -106,7 +106,15 @@ try:
             k: v
             for k, v in E.items()
             if k.startswith("TOS_")
-            or k in ("DATABASE_URL", "REDIS_URL", "PATH", "LANG")
+            or k
+            in (
+                "DATABASE_URL",
+                "REDIS_URL",
+                "PATH",
+                "LANG",
+                "SEARCH_ROOT",
+                "LIBRARY_ORIGIN",
+            )
         }
         root = E.get("HY3D_ENGINE_ROOT")
         full = bool(root and not (Path(root) / "engine.py").is_file())
@@ -167,6 +175,32 @@ try:
             call("/v1/tasks", node, code=401)
             assert call("/v1/tasks", two)["items"] == []
 
+            if E.get("SEARCH_ROOT"):
+                categories = call("/v1/library/categories")
+                assert categories["total"] == 2595 and len(categories["items"]) == 192
+                call("/v1/search?q=chair", node, code=401)
+                found = call("/v1/search", params={"q": "帮我找一把办公椅"})
+                assert "chair_office" in found["items"][0]["id"]
+                kettle = call("/v1/library/kitchenware_kettle_a01")
+                model = requests.get(
+                    base + "/v1/library/" + kettle["id"] + "/model.glb",
+                    headers={"Authorization": "Bearer " + one},
+                    verify=str(cert),
+                    timeout=60,
+                )
+                assert d.digest(model.content) == kettle["sha256"]
+                assert (
+                    call("/v1/resolve", method="POST", data={"q": "找一只烧水壶"})[
+                        "action"
+                    ]
+                    == "matched"
+                )
+                assert call("/v1/tasks")["items"] == []
+                print(
+                    "public search, resolve without tasks, proxy checksum OK",
+                    flush=True,
+                )
+
             def pid():
                 return int(
                     Path(f"/proc/{parent.pid}/task/{parent.pid}/children")
@@ -188,8 +222,12 @@ try:
                     attempts=360,
                 )
                 call("/ops/nodes/gpua?paused=true", operator, "POST")
+                resolve = bool(E.get("SEARCH_ROOT"))
                 t = call(
-                    "/v1/tasks",
+                    "/v1/resolve" if resolve else "/v1/tasks",
+                    data={"generate_if_missing": "true", "q": "演练专用参考图"}
+                    if resolve
+                    else {},
                     method="POST",
                     files={
                         "image": (
@@ -201,6 +239,9 @@ try:
                     },
                     code=202,
                 )
+                if resolve:
+                    assert t["action"] == "task"
+                    t = t["task"]
                 path = t["status_url"]
                 asset = "/v1/assets/" + t["asset_id"]
                 call(path, two, code=404)
@@ -282,8 +323,63 @@ try:
                     ).content[:4]
                     == b"glTF"
                 )
+                if resolve:
+                    hits = call("/v1/search", params={"scope": "tenant", "q": "桌椅"})
+                    assert hits["items"][0]["id"] == t["asset_id"]
+                    assert (
+                        call(
+                            "/v1/search", two, params={"scope": "tenant", "q": "桌椅"}
+                        )["total"]
+                        == 0
+                    )
+                    original = Path(E["QA_SAMPLE"]).read_bytes()
+                    assert (
+                        call(
+                            "/v1/resolve",
+                            method="POST",
+                            files={"image": ("q.png", original)},
+                        )["item"]["id"]
+                        == t["asset_id"]
+                    )
+                    thumbnail = requests.get(
+                        item["versions"][0]["urls"]["thumbnail"], timeout=30
+                    ).content
+                    by_image = call(
+                        "/v1/search/image",
+                        method="POST",
+                        files={"image": ("q.webp", thumbnail)},
+                        data={"scope": "tenant"},
+                    )
+                    assert by_image["items"][0]["id"] == t["asset_id"]
+                    assert (
+                        call(
+                            "/v1/search/image",
+                            two,
+                            "POST",
+                            files={"image": ("q.webp", thumbnail)},
+                            data={"scope": "tenant"},
+                        )["total"]
+                        == 0
+                    )
+                    print(
+                        "private label, source reuse, vector lookup, isolation OK",
+                        flush=True,
+                    )
                 call(asset, two, "DELETE", 404)
                 call(asset, one, "DELETE", 202)
+
+                if resolve:
+                    assert (
+                        call("/v1/search", params={"scope": "tenant", "q": "桌椅"})[
+                            "total"
+                        ]
+                        == 0
+                    )
+                    with d.psycopg.connect(api["DATABASE_URL"]) as c:
+                        assert (
+                            c.execute("SELECT count(*) FROM asset_search").fetchone()[0]
+                            == 0
+                        )
 
                 def clean():
                     with d.psycopg.connect(api["DATABASE_URL"]) as c:

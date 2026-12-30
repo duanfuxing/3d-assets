@@ -195,6 +195,8 @@ elif op in (
         "DEFAULT_HEIGHT_M",
         "DEFAULT_SEED",
         "GEOMETRY_PROFILE",
+        "SEARCH_ROOT",
+        "LIBRARY_ORIGIN",
         "QA_SAMPLE",
         "QUICK_MODEL",
         "FINE_MODEL",
@@ -221,6 +223,10 @@ elif op in (
     conf = {k: v for k, v in cfg.items() if k in allowed}
     if op in {"production_check", "release_check"} and os.getenv("QA_SAMPLE"):
         conf["QA_SAMPLE"] = os.environ["QA_SAMPLE"]
+    if op in {"production_check", "release_check", "test"} and os.getenv(
+        "QA_SEARCH_ROOT"
+    ):
+        conf["SEARCH_ROOT"] = os.environ["QA_SEARCH_ROOT"]
     ssh(
         "cd "
         + folder
