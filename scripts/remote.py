@@ -119,7 +119,11 @@ elif op == "sync":
                     and not p.is_symlink()
                 ):
                     tar.add(p)
-        for extra in ["README.md", ".env.example"]:
+        for extra in [
+            "README.md",
+            ".env.example",
+            "src/asset_service/simready_zh.json",
+        ]:
             if not Path(extra).is_symlink():
                 tar.add(extra)
     ssh(f"umask 077; mkdir -p {folder} && cd {folder} && tar xzmf -", stream.getvalue())

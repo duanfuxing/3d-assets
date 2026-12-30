@@ -47,6 +47,66 @@ QUERIES = {
 }
 
 
+DETAIL_QUERIES = {
+    "火花塞": "enginecomponent_spark_plug",
+    "曲轴": "enginecomponent_crankshaft",
+    "凸轮轴": "enginecomponent_camshaft",
+    "机油滤清器": "enginecomponent_oil_filter",
+    "正时链条": "enginecomponent_timing_chain",
+    "活塞": "enginecomponent_cylinder_piston",
+    "车门": "bodypart_door",
+    "后视镜": "bodypart_car_",
+    "雨刮器": "bodypart_wiper_blades",
+    "保险杠": "bodypart_bumper",
+    "车灯": "bodypart_headlight",
+    "空气压缩机": "equipment_aircompressor",
+    "台虎钳": "equipment_bench_vise",
+    "警报器": "equipment_alarm_siren",
+    "斜口钳": "handtool_pliers_diagonal_cutting",
+    "卡簧钳": "handtool_pliers_circlip",
+    "眼镜": "eyeglasses",
+    "高尔夫球": "misc_golfball",
+    "花瓶": "misc_glass_vase",
+    "胶带座": "misc_tape_dispenser",
+    "乒乓球拍": "misc_toy_pongpaddle_bat",
+    "海绵": "cleaning_sponge",
+    "毛巾": "cleaning_towel",
+    "肥皂": "cleaning_barsoap",
+    "洗洁精": "cleaning_dishsoap",
+    "汤勺": "kitchenware_ladle",
+    "擀面杖": "kitchenware_rollingpin",
+    "卡尺": "instrument_caliper",
+    "手术刀柄": "instrument_scalpel_handle",
+    "鼻钳": "instrument_nasal_forceps",
+    "骨钩": "instrument_bone_hook",
+    "手钻": "instrument_hand_drill",
+    "打字机": None,
+    "长笛": None,
+    "篮球架": None,
+    "独木舟": None,
+}
+
+
+SPECIALIST_QUERIES = {
+    "刹车片": "brakesystem_",
+    "制动总泵": "brakesystem_brake_master_cylinder",
+    "冷却液储罐": "coolingsystem_coolant_reservoir",
+    "扭矩扳手": "handtool_wrench_torque",
+    "管钳": "handtool_wrench_pipe",
+    "链条扳手": "handtool_wrench_chain",
+    "冲击扳手": "powertool_impact_wrench",
+    "电钻": "powertool_drill",
+    "热风枪": "powertool_heatgun",
+    "往复锯": "powertool_saw_reciprocating",
+    "研磨机": "powertool_grinder",
+    "止血钳": "instrument_artery_forceps",
+    "汽车引擎盖": "bodypart_hood",
+    "升降台": "equipment_lifttable",
+    "液体漏斗": "servicetool_funnel",
+    "卷线盘": "equipment_cord_reel",
+}
+
+
 def evaluate(label, cases):
     latency, errors = [], []
     first = five = selected = wrong = 0
@@ -128,7 +188,16 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--suite",
-        choices=["all", "text", "category", "jpeg", "original", "extra"],
+        choices=[
+            "all",
+            "text",
+            "category",
+            "jpeg",
+            "original",
+            "extra",
+            "detail",
+            "specialist",
+        ],
         default="all",
     )
     args = parser.parse_args()
@@ -152,6 +221,13 @@ if __name__ == "__main__":
     if args.suite in ("text", "all"):
         evaluate("text", [(q, key) for q, key in QUERIES.items() if key])
         evaluate("negative", [(q, None) for q, key in QUERIES.items() if key is None])
+    if args.suite in ("detail", "all"):
+        evaluate("text", [(q, key) for q, key in DETAIL_QUERIES.items() if key])
+        evaluate(
+            "negative", [(q, None) for q, key in DETAIL_QUERIES.items() if key is None]
+        )
+    if args.suite in ("specialist", "all"):
+        evaluate("text", list(SPECIALIST_QUERIES.items()))
     if args.suite in ("category", "all"):
         evaluate("category", [(c["name"], c["id"]) for c in lib.categories])
     if args.suite in ("jpeg", "all"):

@@ -61,7 +61,7 @@ summary{cursor:pointer;font-size:16px;font-weight:650;margin:8px 0}#assets{displ
 <nav><span id="info">拖动旋转 · 滚轮缩放</span><article><button hidden id="refine" class="blue">生成精细版</button><button hidden id="hd" class="blue">生成高清版</button><a id="save" hidden>下载 GLB</a></article></nav>
 <img hidden id="strip" alt="四个方向的预览">
 <article id="links"></article>
-<div id="tagPanel" hidden style="overflow-wrap:anywhere"><nav><b>首选版本 · 自动标签</b><small id="tagState" role="status"></small><button id="tagAction" hidden>补充打标</button></nav>
+<div id="tagPanel" hidden style="overflow-wrap:anywhere"><nav><b id="tagHeading">首选版本 · 自动标签</b><small id="tagState" role="status"></small><button id="tagAction" hidden>补充打标</button></nav>
 <small>视觉模型建议仅辅助搜索，不会修改手填名称和标签。</small><div id="autoLabels"></div></div>
 <form id="edit" hidden><input id="assetName" aria-label="名称" maxlength="100" required><input id="tags" aria-label="标签" placeholder="标签，逗号分隔"><button>保存</button><button id="remove" type="button">删除资产</button></form>
 </section>
@@ -100,10 +100,11 @@ let tagTimer,tagSeq=0
 function clearTagging(){
  clearTimeout(tagTimer);tagSeq++;$('tagPanel').hidden=true
 }
-function displayTagging(id,job){
+function displayTagging(id,job,publicItem=false){
  clearTagging()
  if(!job||active!==id||!job.version||(!job.enabled&&!job.labels))return
  const seq=tagSeq,fields={name:'名称',category:'类别',aliases:'别称',appearance:'外观',functions:'用途',scenes:'场景',industries:'行业',interactions:'交互',related_objects:'关联物品',exclude:'易混淆物品'}
+ $('tagHeading').textContent=publicItem?'公共道具 · 自动标签':'首选版本 · 自动标签'
  $('tagPanel').hidden=false
  $('tagState').textContent=({queued:job.attempts?'等待重试':'排队中',running:'识别中',completed:'已完成',failed:'未成功',not_queued:'未打标'})[job.state]||job.state
  $('tagAction').hidden=!job.enabled||!['failed','not_queued'].includes(job.state)
@@ -211,6 +212,7 @@ async function pick(x){
   return openTask(a.versions.find(v=>v.id===a.preferred).task)
  }
  clearTagging();clearTimeout(timer);active='';selected='';location.hash=''
+ if(x.auto_labels)displayTagging('',{version:x.id,state:'completed',labels:x.auto_labels},true)
  const token=versionId='library/'+x.id
  $('title').textContent=x.name;$('taskStatus').textContent=x.id
  $('info').textContent=x.triangles.toLocaleString()+' 面 · '+(x.bytes/1e6).toFixed(2)+' MB · '+x.size_m.map(n=>n.toFixed(3)).join(' × ')+' 米'
@@ -255,7 +257,9 @@ async function lookup(type,offset=0){
  for(const x of result.items){
   const b=document.createElement('button'),img=document.createElement('img')
   img.loading='lazy';img.alt='';img.src=x.urls.thumbnail;b.title=x.id
-  b.append(img,document.createTextNode((x.source==='tenant'?'我的 · ':'')+x.name+(x.category_hint?' · '+x.category_hint:'')))
+  const detail=x.auto_labels?.name
+  const caption=detail&&!x.name.includes(detail)?detail+' · '+x.name:x.name
+  b.append(img,document.createTextNode((x.source==='tenant'?'我的 · ':'')+caption+(x.category_hint?' · '+x.category_hint:'')))
   b.onclick=()=>pick(x).catch(error);$('matches').append(b)
  }
  $('found').textContent=result.total?'找到 '+result.total+' 件，已显示 '+$('matches').childElementCount+' 件':'未找到，可上传参考图生成'

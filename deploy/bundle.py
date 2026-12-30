@@ -26,6 +26,10 @@ def build():
                 and "__pycache__" not in p.parts
             ):
                 paths.append(p)
+    labels = Path("src/asset_service/simready_zh.json")
+    if labels.is_symlink() or not labels.is_file():
+        raise ValueError("missing public labels")
+    paths.append(labels)
     for f in ("README.md", ".env.example"):
         if Path(f).is_file():
             paths.append(Path(f))

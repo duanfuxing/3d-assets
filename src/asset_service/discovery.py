@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, Response
 
 from . import db as d
 from .geometry import Mode
+from .public_labels import load_labels, structured
 from .images import inspect_image
 from .semantic import CATALOG, PREFIX, VERSION, Encoder, digest, normalize
 from .semantic import profile, thumbnail_profiles
@@ -167,6 +168,11 @@ def infer(text):
     return None
 
 
+@lru_cache(maxsize=32768)
+def normalized_label(value):
+    return clean(value)
+
+
 def match_text(text, inferred, row):
     direct = lexical(text, row)
     if direct:
@@ -177,6 +183,40 @@ def match_text(text, inferred, row):
             return (0.89, "intent")
     if text and row.get("auto_tags"):
         # Generated labels can surface suggestions but never authorize reuse.
+        if labels := row.get("auto_labels"):
+            words = [normalized_label(word) for word in row["auto_tags"]]
+            names = [normalized_label(w) for w in (labels["name"], *labels["aliases"])]
+            if text in names:
+                return (0.90, "auto_tag")
+            concept = inferred or SYNONYMS.get(text)
+            if concept and any(SYNONYMS.get(w, w) == concept for w in names):
+                return (0.88, "auto_tag")
+            if len(text) > 1 and any(text in w for w in names):
+                return (0.875, "auto_tag")
+            # A dining table as a setting does not make a fork a table.
+            if text.endswith(
+                (
+                    "桌",
+                    "椅",
+                    "柜",
+                    "床",
+                    "架",
+                    "壶",
+                    "锅",
+                    "灯",
+                    "杯",
+                    "刀",
+                    "箱",
+                    "台",
+                    "车",
+                )
+            ):
+                return None
+            if text in words:
+                return (0.87, "auto_tag")
+            if len(text) > 1 and any(text in w for w in words):
+                return (0.86, "auto_tag")
+            return None
         words = [clean(word) for word in row["auto_tags"]]
         if text in words:
             return (0.90, "auto_tag")
@@ -245,6 +285,16 @@ class Library:
             raise ValueError("invalid prefix")
         self.rows = [public(r, base + "/" + PREFIX) for r in catalog["items"]]
         self.by_id = {r["id"]: r for r in self.rows}
+        labels = load_labels([r["id"] for r in self.rows])
+        for row in self.rows:
+            # This catalog mistranslates surgical headlamps as automotive lamps.
+            if row["id"] == "headlight_surgical_a01":
+                row.update(
+                    name="手术头灯", category_zh="手术头灯", tags=["手术头灯", "手术"]
+                )
+            terms = labels[row["id"]]
+            row["auto_tags"] = [word for word in terms if word]
+            row["auto_labels"] = structured(terms)
         self.hashes = {}
         for row in catalog["items"]:
             self.hashes.setdefault(row["thumbnail_sha256"], set()).add(row["id"])
