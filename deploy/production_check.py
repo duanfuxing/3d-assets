@@ -41,7 +41,11 @@ def backup_check(tmp):
 def launch(role, env):
     with open("var/log/rehearsal-" + role, "ab") as log:
         p = subprocess.Popen(
-            [sys.executable, "deploy/production.py", role],
+            [
+                E["QA_TAGGER_PYTHON"] if role == "tagger" else sys.executable,
+                "deploy/production.py",
+                role,
+            ],
             env=env,
             stdout=log,
             stderr=log,
@@ -134,6 +138,7 @@ try:
         )
         if E.get("QA_TAGGER") == "1":
             api["TAGGER_TOKEN"] = d.uid()
+            api["TAGGER_USE_SOURCE"] = E.get("TAGGER_USE_SOURCE", "0")
         worker = dict(
             PATH=E["PATH"],
             WORKER_API_URL=base,
@@ -149,6 +154,32 @@ try:
             REQUESTS_CA_BUNDLE=str(cert),
             QUICK_CONCURRENCY="1",
         )
+
+        mixed = E.get("QA_MIXED") == "1"
+        if mixed:
+            assert (
+                full
+                and E.get("TAGGER_PRECISION") == "fp8"
+                and E.get("QA_TAGGER") == "1"
+            )
+            base = "https://127.0.0.1:17110"
+            api.update(
+                API_PORT="17110",
+                CLIENTS_JSON=json.dumps(
+                    {
+                        "soak" + d.uid()[:10]: {
+                            "tokens": [one],
+                            "queue": 24,
+                            "daily": 300,
+                        },
+                        "green": {"tokens": [two]},
+                    }
+                ),
+                NODES_JSON=json.dumps(
+                    {"gpua": {"tokens": [node], "quick": 2, "fine": 1}}
+                ),
+            )
+            worker.update(QUICK_CONCURRENCY="2", WORKER_API_URL=base)
 
         def call(path, token=one, method="GET", code=200, **kwargs):
             resp = requests.request(
@@ -223,6 +254,23 @@ try:
                     ),
                     attempts=360,
                 )
+                if mixed:
+                    import mixed_soak
+
+                    tag_env = dict(
+                        PATH=E["PATH"],
+                        LANG="C.UTF-8",
+                        TAGGER_TOKEN=api["TAGGER_TOKEN"],
+                        TAGGER_API_URL=base,
+                        TAGGER_DEVICE=E["TAGGER_DEVICE"],
+                        TAGGER_PRECISION=E["TAGGER_PRECISION"],
+                        TAGGER_ROOT=E["TAGGER_ROOT"],
+                        TAGGER_IDLE_SECONDS="180",
+                        REQUESTS_CA_BUNDLE=str(cert),
+                    )
+                    with launch("tagger", tag_env):
+                        mixed_soak.run(call, api, one, two, eventually)
+                    sys.exit(0)
                 call("/ops/nodes/gpua?paused=true", operator, "POST")
                 resolve = bool(E.get("SEARCH_ROOT"))
                 t = call(
@@ -384,7 +432,8 @@ try:
                         PYTHONPATH=str(Path("src").resolve()),
                         TAGGER_TOKEN=api["TAGGER_TOKEN"],
                         TAGGER_API_URL=base,
-                        TAGGER_DEVICE="cpu",
+                        TAGGER_DEVICE=E.get("TAGGER_DEVICE", "cpu"),
+                        TAGGER_PRECISION=E.get("TAGGER_PRECISION", "bf16"),
                         REQUESTS_CA_BUNDLE=str(cert),
                         TAGGER_ROOT=E.get("TAGGER_ROOT") or "var/tagger/models",
                     )
@@ -405,6 +454,18 @@ try:
                         and done["version"] == item["preferred"]
                     )
                     assert call(asset)["tags"] == ["桌椅"]
+                    if E.get("TAGGER_PRECISION") == "fp8":
+                        assert done["model"] == "Qwen3-VL-4B-Instruct-FP8/v2"
+                    assert done["reference_used"] == (
+                        api.get("TAGGER_USE_SOURCE") == "1"
+                    )
+                    print(
+                        "verified",
+                        done["model"],
+                        "reference",
+                        done["reference_used"],
+                        flush=True,
+                    )
                     label = done["labels"]["name"]
                     assert (
                         call("/v1/assets", params={"q": label})["items"][0]["id"]
@@ -422,6 +483,30 @@ try:
                             r["id"] == t["asset_id"] and r["match"] == "auto_tag"
                             for r in call("/v1/search", params=params)["items"]
                         )
+                    batch = {"asset_ids": [t["asset_id"]], "force": True}
+                    call("/v1/tagging/batch", two, "POST", 404, json=batch)
+                    call("/v1/tagging/batch", one, "POST", 202, json=batch)
+                    assert call(tagging_url)["state"] == "queued"
+                    assert call("/v1/search", params={"scope": "tenant", "q": label})[
+                        "items"
+                    ]
+                    fix = {
+                        "version": done["version"],
+                        "labels": done["labels"] | {"aliases": ["专用校正词"]},
+                    }
+                    call(tagging_url, two, "PUT", 404, json=fix)
+                    assert (
+                        call(tagging_url, one, "PUT", json=fix)["model"] == "manual/v1"
+                    )
+                    assert (
+                        call("/v1/tagging/batch", one, "POST", 202, json=batch)[
+                            "items"
+                        ][t["asset_id"]]
+                        == "completed"
+                    )
+                    assert call(
+                        "/v1/search", params={"scope": "tenant", "q": "专用校正词"}
+                    )["items"]
                     print(
                         "asynchronous tagger, preferred version, searchable labels and isolation OK",
                         flush=True,

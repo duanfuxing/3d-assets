@@ -57,7 +57,9 @@ def validate():
                 seen.add(token)
             if group == "node":
                 if not (
-                    0 <= entry.get("quick", 0) <= 2
+                    type(entry.get("quick", 0)) is int
+                    and type(entry.get("fine", 0)) is int
+                    and 0 <= entry.get("quick", 0) <= 2
                     and 0 <= entry.get("fine", 0) <= 1
                     and entry.get("quick", 0) + entry.get("fine", 0) > 0
                 ):

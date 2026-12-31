@@ -31,6 +31,11 @@ def checked(key):
     return key
 
 
+def is_source(key):
+    # A tenant may itself be named "source". Only the version segment selects the ACL.
+    return checked(key).split("/")[-2] == "source"
+
+
 def location(tenant, asset, version, filename):
     return checked(f"{PREFIX}{tenant}/{asset}/{version}/{filename}")
 
@@ -87,8 +92,7 @@ class Store:
         )
 
     def put(self, key, body):
-        checked(key)
-        public = "/source/" not in key
+        public = not is_source(key)
         raw = body
         if not public:
             nonce = os.urandom(12)
@@ -118,19 +122,19 @@ class Store:
     def verify(self, key, body):
         head = self.client.head_object(self.bucket, checked(key))
         if (
-            head.content_length != len(body) + (28 if "/source/" in key else 0)
+            head.content_length != len(body) + (28 if is_source(key) else 0)
             or self.get(key) != body
         ):
             raise IOError("TOS content mismatch")
 
     def get(self, key):
         data = self.client.get_object(self.bucket, checked(key)).read()
-        if "/source/" in key:
+        if is_source(key):
             return self.cipher.decrypt(data[:12], data[12:], key.encode())
         return data
 
     def url(self, key, cdn=True):
-        if "/source/" in checked(key):
+        if is_source(key):
             raise ValueError("source is not public")
         return (self.cdn if cdn else self.base) + "/" + key
 

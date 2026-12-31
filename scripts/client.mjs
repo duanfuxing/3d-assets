@@ -8,6 +8,7 @@ export class AssetClient {
   }
   async request(path, {method='GET', body, idempotencyKey, signal}={}) {
     const headers = {Authorization: 'Bearer '+this.key}
+    if (typeof body==='string'&&body) headers['Content-Type']='application/json'
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey
     const response = await fetch(this.endpoint+'/v1/'+path,{method,body,headers,redirect:'error',signal})
     const data = await response.json()
@@ -15,7 +16,9 @@ export class AssetClient {
     return data
   }
   tagging(id){return this.request('assets/'+encodeURIComponent(id)+'/tagging')}
-  tag(id){return this.request('assets/'+encodeURIComponent(id)+'/tagging',{method:'POST'})}
+  tag(id,{force=false}={}){return this.request('assets/'+encodeURIComponent(id)+'/tagging?force='+force,{method:'POST'})}
+  tagBatch(assetIds,{force=false}={}){return this.request('tagging/batch',{method:'POST',body:JSON.stringify({asset_ids:assetIds,force})})}
+  correctTags(id,version,labels){return this.request('assets/'+encodeURIComponent(id)+'/tagging',{method:'PUT',body:JSON.stringify({version,labels})})}
   categories(){return this.request('library/categories')}
   library({q='',category='',offset=0,limit=30}={}){
     return this.request('library?'+new URLSearchParams({q,category,offset,limit}))
@@ -31,16 +34,16 @@ export class AssetClient {
     body.set('limit',String(limit))
     return this.request('search/image',{method:'POST',body,signal})
   }
-  resolve({q='',image,generateIfMissing=false,mode='quick',name='',height=1,seed=42,idempotencyKey,signal}={}){
+  resolve({q='',image,generateIfMissing=false,mode='quick',name='',description='',height=1,seed=42,idempotencyKey,signal}={}){
     const body=new FormData()
     if(image)body.set('image',image,'source')
-    for(const [k,v] of Object.entries({q,generate_if_missing:generateIfMissing,mode,name,height_m:height,seed}))body.set(k,String(v))
+    for(const [k,v] of Object.entries({q,generate_if_missing:generateIfMissing,mode,name,description,height_m:height,seed}))body.set(k,String(v))
     return this.request('resolve',{method:'POST',body,idempotencyKey,signal})
   }
-  submit(image,{name='道具',height=1,seed=42,mode='quick',idempotencyKey,signal}={}) {
+  submit(image,{name='道具',description='',height=1,seed=42,mode='quick',idempotencyKey,signal}={}) {
     const body = new FormData()
     body.set('image',image,'source')
-    for (const [key,value] of Object.entries({name,height_m:height,seed,mode})) body.set(key,String(value))
+    for (const [key,value] of Object.entries({name,description,height_m:height,seed,mode})) body.set(key,String(value))
     return this.request('tasks',{method:'POST',body,idempotencyKey,signal})
   }
   async wait(id, signal=AbortSignal.timeout(600000)) {

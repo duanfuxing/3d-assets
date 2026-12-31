@@ -3,7 +3,30 @@ import os
 import runpy
 import sys
 
-os.environ.update(json.load(sys.stdin))
+config = json.load(sys.stdin)
+if (
+    config.get("QA_MIXED") == "1"
+    and sys.argv[1] == "release_check"
+    and not os.getenv("QA_CHILD")
+):
+    import subprocess
+    import time
+
+    path = f"var/qa-mixed-{int(time.time())}.log"
+    with open(path, "xb") as log:
+        p = subprocess.Popen(
+            [sys.executable, "-u", __file__, sys.argv[1]],
+            env=dict(os.environ, QA_CHILD="1"),
+            stdin=subprocess.PIPE,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+        )
+        p.stdin.write(json.dumps(config).encode())
+        p.stdin.close()
+    print("mixed acceptance", p.pid, path)
+    sys.exit(0)
+os.environ.update(config)
 action = sys.argv[1]
 if action == "client_check":
     import subprocess
@@ -72,6 +95,7 @@ elif action == "migrate":
 
     migrate()
 elif action == "test":
-    os.execv(sys.executable, [sys.executable, "-m", "pytest", "-q", "tests"])
+    paths = ["tests/ui_tagging.py"] if os.getenv("QA_UI") == "1" else ["tests"]
+    os.execv(sys.executable, [sys.executable, "-m", "pytest", "-q", *paths])
 else:
     runpy.run_path("deploy/manage.py", run_name="__main__")

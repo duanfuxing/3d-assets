@@ -203,8 +203,10 @@ elif op in (
         "LIBRARY_ORIGIN",
         "TAGGER_TOKEN",
         "TAGGER_API_URL",
+        "TAGGER_USE_SOURCE",
         "TAGGER_ROOT",
         "TAGGER_DEVICE",
+        "TAGGER_PRECISION",
         "TAGGER_IDLE_SECONDS",
         "QA_SAMPLE",
         "QUICK_MODEL",
@@ -230,8 +232,14 @@ elif op in (
         "accept": base | {"API_KEY", "API_PORT"},
     }.get(op, base | tos_keys | core)
     conf = {k: v for k, v in cfg.items() if k in allowed}
+    if op == "test":
+        for option in ("QA_UI", "CHECK_MODELSCOPE"):
+            if os.getenv(option) == "1":
+                conf[option] = "1"
     if op in {"production_check", "release_check"} and os.getenv("QA_TAGGER") == "1":
         conf["QA_TAGGER"] = "1"
+        if op == "release_check" and os.getenv("QA_MIXED") == "1":
+            conf["QA_MIXED"] = "1"
         if os.getenv("QA_EXPECT_TAG"):
             conf["QA_EXPECT_TAG"] = os.environ["QA_EXPECT_TAG"]
     if op in {"production_check", "release_check"} and os.getenv("QA_SAMPLE"):

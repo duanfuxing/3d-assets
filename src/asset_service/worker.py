@@ -10,9 +10,10 @@ import requests
 
 from .geometry import FULL_PIPELINE, PRESETS
 from .images import foreground
+from .settings import service_url
 
 E = os.environ
-API = E["WORKER_API_URL"]
+API = service_url(E["WORKER_API_URL"])
 OLD = E.get("HY3D_INTERNAL_URL", "")
 engine = None
 native = False
@@ -186,6 +187,7 @@ def telemetry():
                 try:
                     with requests.Session() as s:
                         s.trust_env = False
+                        s.verify = E.get("REQUESTS_CA_BUNDLE") or True
                         r = s.get(OLD + "/healthz", timeout=4, allow_redirects=False)
                         ready = r.status_code == 200 and r.json().get("ready") is True
                 except Exception:
@@ -229,13 +231,11 @@ def initialize_engine(folder):
 
 
 if __name__ == "__main__":
-    if not API.startswith(("https://", "http://127.0.0.1:")):
-        raise ValueError("worker requires TLS")
     if E.get("HY3D_ENGINE_ROOT"):
         native = not (Path(E["HY3D_ENGINE_ROOT"]) / "engine.py").exists()
         engine = initialize_engine(E["HY3D_ENGINE_ROOT"])
-    elif not OLD.startswith("http://127.0.0.1:"):
-        raise ValueError("legacy engine must be local")
+    else:
+        OLD = service_url(OLD, legacy=True)
     threading.Thread(target=telemetry, daemon=True).start()
     with ThreadPoolExecutor(3) as pool:
         for m in ("quick", "fine"):

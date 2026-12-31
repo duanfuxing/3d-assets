@@ -1,6 +1,7 @@
 """Authenticated discovery over an immutable catalog and live tenant-owned versions."""
 
 import json
+import logging
 import os
 import re
 from typing import Literal
@@ -11,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import requests
+from PIL import Image
 from fastapi import APIRouter, Depends, File, Form, Header, Query, UploadFile
 from fastapi.responses import JSONResponse, Response
 
@@ -133,6 +135,7 @@ def lexical(query, row):
 
 # Inferred uses are candidates only. Never discard qualifiers and claim an exact hit.
 USES = (
+    ("角磨机", r"^(?:手持式?)?(?:研磨机|角向磨光机|手砂轮)$"),
     ("水壶", r"(?:烧|煮)(?:热|开)?水|把水(?:烧|煮)开"),
     (
         "办公椅",
@@ -181,11 +184,17 @@ def match_text(text, inferred, row):
         hint = lexical(inferred, row)
         if hint and hint[1] != "keyword":
             return (0.89, "intent")
+    if len(text) > 1 and row.get("description") and text in clean(row["description"]):
+        return (0.865, "description")
     if text and row.get("auto_tags"):
         # Generated labels can surface suggestions but never authorize reuse.
         if labels := row.get("auto_labels"):
             words = [normalized_label(word) for word in row["auto_tags"]]
-            names = [normalized_label(w) for w in (labels["name"], *labels["aliases"])]
+            names = [
+                normalized_label(w)
+                for w in (labels["name"], *labels["aliases"])
+                if normalized_label(w) in words
+            ]
             if text in names:
                 return (0.90, "auto_tag")
             concept = inferred or SYNONYMS.get(text)
@@ -331,7 +340,9 @@ def library():
     base = (
         os.getenv("LIBRARY_ORIGIN")
         or os.getenv("TOS_CDN_HOST")
-        or os.environ["TOS_BUCKET"] + "." + os.environ["TOS_ENDPOINT"]
+        or os.environ["TOS_BUCKET"]
+        + "."
+        + origin(os.environ["TOS_ENDPOINT"]).removeprefix("https://")
     )
     return Library(root, origin(base))
 
@@ -351,6 +362,39 @@ def save_vector(c, version, vector):
     )
 
 
+def fingerprint(im):
+    # Edge directions survive resizing and recompression. Never store a source thumbnail.
+    im = im.convert("RGBA")
+    image = Image.alpha_composite(Image.new("RGBA", im.size, "white"), im)
+    luma = np.asarray(
+        image.convert("L").resize((17, 17), Image.Resampling.LANCZOS), dtype=np.int16
+    )
+    edges = np.concatenate([np.diff(luma, axis=i).ravel() for i in (0, 1)])
+    if np.count_nonzero(abs(edges) > 8) < 50:
+        return None
+    return np.packbits(np.concatenate([edges > 5, edges < -5])).tobytes()
+
+
+def near_copy(a, b):
+    if not a or not b or len(a) != len(b):
+        return False
+    return (int.from_bytes(a, "big") ^ int.from_bytes(b, "big")).bit_count() <= 22
+
+
+def record(tenant, channel, outcome):
+    # Aggregate only. A metrics outage must never prevent discovery.
+    try:
+        with d.db() as c:
+            c.execute("SET LOCAL lock_timeout='150ms'")
+            c.execute(
+                """INSERT INTO discovery_daily(tenant,channel,outcome) VALUES(%s,%s,%s)
+                ON CONFLICT(day,tenant,channel,outcome) DO UPDATE SET hits=discovery_daily.hits+1""",
+                (tenant, channel, outcome),
+            )
+    except d.psycopg.Error:
+        logging.getLogger("discovery").warning("statistics unavailable")
+
+
 def private_rows(tenant, store, vector):
     with d.db() as c:
         use_pg = (
@@ -366,12 +410,13 @@ def private_rows(tenant, store, vector):
         )
         args = [json.dumps(vector.tolist())] if use_pg else []
         rows = c.execute(
-            """SELECT a.id,a.name,a.tags,a.digest,j.keywords,v.id AS version,v.mode,v.manifest->'files' AS files,"""
+            """SELECT a.id,a.name,a.description,a.tags,a.digest,j.keywords,j.labels,v.id AS version,v.mode,v.manifest->'files' AS files,"""
+            + ("a.fingerprint," if vector is not None else "")
             + expr
             + """
             FROM assets a JOIN versions v ON v.id=a.preferred AND v.asset=a.id
             LEFT JOIN asset_search s ON s.version=v.id AND s.encoder=%s
-            LEFT JOIN asset_tagging j ON j.version=v.id AND j.state='completed'
+            LEFT JOIN asset_tagging j ON j.version=v.id AND j.labels IS NOT NULL
             WHERE a.tenant=%s AND a.deleted IS NULL""",
             args + [VERSION, tenant],
         ).fetchall()
@@ -390,6 +435,9 @@ def private_rows(tenant, store, vector):
                 id=r["id"],
                 name=r["name"],
                 tags=r["tags"],
+                description=r["description"],
+                auto_labels=r["labels"],
+                _fingerprint=r.get("fingerprint"),
                 auto_tags=r["keywords"] or [],
                 version_id=r["version"],
                 mode=r["mode"],
@@ -496,8 +544,15 @@ def rank(
         )
 
     if scope != "library":
+        key = fingerprint(im) if im is not None else None
         for row, sim, source in private_rows(tenant, store, vector):
-            consider(row, sim, hashed is not None and source == hashed)
+            same = near_copy(row.pop("_fingerprint", None), key)
+            consider(
+                row,
+                sim,
+                hashed is not None and source == hashed,
+                (0.5, True) if same and sim is not None and sim >= 0.90 else None,
+            )
     if scope != "tenant":
         scores = (
             np.einsum("ij,j->i", lib.vectors, vector) if vector is not None else None
@@ -517,7 +572,15 @@ def rank(
         top = hits[0][2]
         if top["match"] == "image_digest":
             top["ambiguous"] = len(hits) > 1 and hits[1][2]["match"] == "image_digest"
-        elif top["match"] != "image_copy":
+        elif top["match"] == "image_copy":
+            # Public copies already have an absolute distance and a separation test.
+            if any(
+                h[2]["match"] == "image_copy"
+                and (top["source"] == "tenant" or h[2]["source"] == "tenant")
+                for h in hits[1:]
+            ):
+                top["ambiguous"] = True
+        else:
             # Compare raw similarities before truncating or applying a lexical boost.
             runner = max((h[1] for h in hits[1:]), default=-1.0)
             top["ambiguous"] = hits[0][1] - runner < 0.035
@@ -631,7 +694,10 @@ def router(client, store, create):
         limit: int = Query(20, ge=1, le=100),
         tenant=Depends(client),
     ):
-        return page(rank(tenant, store(), q, scope=scope), offset, limit)
+        hits = rank(tenant, store(), q, scope=scope)
+        if not offset:
+            record(tenant, "text", "hits" if hits else "miss")
+        return page(hits, offset, limit)
 
     @r.post("/search/image")
     def similar(
@@ -642,7 +708,9 @@ def router(client, store, create):
         tenant=Depends(client),
     ):
         data, im = limit_image(image)
-        return page(rank(tenant, store(), q, data=data, im=im, scope=scope), 0, limit)
+        hits = rank(tenant, store(), q, data=data, im=im, scope=scope)
+        record(tenant, "image", "hits" if hits else "miss")
+        return page(hits, 0, limit)
 
     @r.post("/resolve")
     def resolve(
@@ -653,12 +721,16 @@ def router(client, store, create):
         height_m: float = Form(1, ge=0.01, le=100),
         seed: int = Form(42, ge=0, lt=2**31),
         name: str = Form("", max_length=100),
+        description: str = Form("", max_length=300),
         tenant=Depends(client),
         idempotency_key: str = Header("", max_length=128),
     ):
         data, im = limit_image(image) if image else (None, None)
         hits = rank(tenant, store(), q, data, im)
         best = choose(hits, q)
+        record(
+            tenant, "resolve", "matched" if best else "candidates" if hits else "miss"
+        )
         if best:
             return dict(action="matched", item=best, candidates=hits[:5])
         if not generate_if_missing:
@@ -678,6 +750,7 @@ def router(client, store, create):
             name.strip() or q.strip()[:100] or "道具",
             tenant,
             idempotency_key,
+            description,
         )
         return JSONResponse(
             dict(action="task", task=json.loads(result.body)),

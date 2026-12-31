@@ -65,6 +65,36 @@ with tempfile.TemporaryDirectory(prefix="asset-ui-") as tmp:
             p.wait_for_selector("#desk", timeout=10000)
 
         login()
+        if sys.argv[1] == "correction":
+            p.wait_for_selector("#correct")
+            p.wait_for_function(
+                "document.querySelector('#viewer').loaded===true", timeout=30000
+            )
+            p.fill("#editDescription", "训练用球")
+            p.click("#edit button:not([type])")
+            p.wait_for_function(
+                "document.querySelector('#edit button').disabled===false"
+            )
+            p.click("#correct")
+            p.set_viewport_size({"width": 390, "height": 844})
+            p.fill("#labelFields [name=name]", "皮球")
+            p.fill("#labelFields [name=aliases]", "橡胶球，训练球")
+            assert p.evaluate("document.body.scrollWidth") <= 390
+            p.click("#correction button.blue")
+            p.wait_for_function(
+                "document.querySelector('#tagHeading').textContent.includes('人工校正')"
+            )
+            assert not p.locator("#tagAction").is_visible()
+            assert "训练球" in p.locator("#autoLabels").inner_text()
+            p.goto(base + "admin")
+            p.fill("#login input", os.environ["OPS_TOKEN"])
+            p.click("#login button")
+            p.wait_for_selector("#tags p")
+            assert "完成 1" in p.locator("#tags").inner_text()
+            assert not errs, errs
+            b.close()
+            print("correction, mobile width, preview and admin OK", flush=True)
+            sys.exit(0)
         p.set_input_files(
             "#file",
             {

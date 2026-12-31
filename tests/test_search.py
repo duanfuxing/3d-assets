@@ -55,6 +55,7 @@ def http(monkeypatch):
     api.store.cache_clear()
     monkeypatch.setattr(api, "Store", lambda: object())
     monkeypatch.setattr(search, "library", lambda: lib)
+    monkeypatch.setattr(search, "record", lambda *args: None)
     monkeypatch.setattr(search, "private_rows", lambda tenant, *args: [])
     client = TestClient(api.app, headers={"Authorization": "Bearer token-a"})
     yield client, lib
@@ -297,3 +298,50 @@ def test_image_profile_beats_semantic_confusion(http):
         c.post("/v1/resolve", files={"image": ("q.jpg", buf.getvalue())}).json()["item"]
         is None
     )
+
+
+def test_grinder_suggests_candidates_only():
+    row = dict(
+        id="powerTool_grinder_a01",
+        name="电动工具",
+        tags=[],
+        auto_tags=["角磨机", "打磨机"],
+        auto_labels=dict(name="角磨机", aliases=["打磨机"]),
+    )
+    text = search.term("研磨机")
+    assert search.match_text(text, search.infer(text), row) == (0.88, "auto_tag")
+    assert not search.choose([row | dict(match="auto_tag")], text)
+    assert not search.infer("咖啡研磨机")
+
+
+def test_source_fingerprint_is_private_and_ambiguous(http, monkeypatch):
+    c, lib = http
+    from PIL import ImageDraw
+
+    image = Image.new("RGB", (256, 256), "white")
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((18, 32, 180, 173), fill="black")
+    draw.rectangle((166, 93, 235, 108), fill="black")
+    key = search.fingerprint(image)
+    assert key and search.near_copy(key, search.fingerprint(image.resize((512, 512))))
+    assert search.fingerprint(Image.new("RGB", (110, 110))) is None
+    assert not search.near_copy(key, search.fingerprint(image.rotate(90)))
+    buf = io.BytesIO()
+    image.save(buf, "PNG")
+    src = dict(source="tenant", id="a", name="锅", tags=[], _fingerprint=key)
+    rows = [src]
+    monkeypatch.setattr(
+        search, "private_rows", lambda *args: [(r.copy(), 0.93, "other") for r in rows]
+    )
+    lib.vectors = np.zeros_like(lib.vectors)
+
+    def lookup():
+        return c.post(
+            "/v1/resolve", files={"image": ("query.png", buf.getvalue())}
+        ).json()
+
+    first = lookup()
+    assert first["action"] == "matched" and first["item"]["match"] == "image_copy"
+    assert "_fingerprint" not in first["item"]
+    rows.append(src | dict(id="b"))
+    assert lookup()["action"] == "candidates"

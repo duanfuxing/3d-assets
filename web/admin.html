@@ -8,7 +8,7 @@ meter{height:20px;width:100%}#warn{color:#a23b19}p{line-height:1.7;overflow-wrap
 </style>
 <h1>3D 资产服务　/　运行监控</h1>
 <form id="login"><input type="password" autocomplete="off" placeholder="管理员密钥" required><button>查看</button></form>
-<p id="warn" role="alert"></p><main hidden><button id="exit">退出</button>　<small id="at"></small><div id="nodes"></div><section><h2>近 24 小时</h2><div id="tasks"></div><div id="cost"></div><small>费用按任务占用槽位时长和节点时价估算，不含空闲、存储和网络费用。</small></section></main>
+<p id="warn" role="alert"></p><main hidden><button id="exit">退出</button>　<small id="at"></small><div id="nodes"></div><section><h2>道具打标</h2><div id="tags"></div></section><section><h2>今日检索</h2><div id="queries"></div></section><section><h2>近 24 小时</h2><div id="tasks"></div><div id="cost"></div><small>费用按任务占用槽位时长和节点时价估算，不含空闲、存储和网络费用。</small></section></main>
 <script type="module">
 const $=s=>document.querySelector(s)
 let key='',timer
@@ -38,6 +38,17 @@ async function update(){
     try{await request('nodes/'+n.id+'?paused='+!n.paused,'POST');await update()}catch(e){$('#warn').textContent=e.message}
    }
   }
+  const tags=$('#tags'), q=$('#queries'), s=r.tagging
+  tags.replaceChildren();q.replaceChildren()
+  el(tags,'p','等待 '+s.queued+'　处理中 '+s.running+'　完成 '+s.completed+'　失败 '+s.failed)
+  for(const node of r.taggers){
+   const t=node.telemetry, state=({idle:'空闲',loaded:'模型已加载',waiting:'等待资源',busy:'处理中'})[t.state]
+   el(tags,'p',t.model+' · '+t.device+' · '+(node.online?state:'心跳过期')+(t.free_mib==null?'':' · 上报时可用 '+t.free_mib+' MiB'))
+  }
+  for(const e of r.tag_errors)el(tags,'p','失败原因 '+e.error+'　'+e.n+' 件')
+  const terms={text:'文字',image:'图片',resolve:'自动复用',matched:'已复用',hits:'有结果',miss:'未命中',candidates:'待确认'}
+  for(const item of r.discovery_today)el(q,'p',terms[item.channel]+' · '+terms[item.outcome]+'　'+item.n+' 次')
+  if(!q.children.length)el(q,'small','今天还没有检索记录')
   $('#tasks').replaceChildren();$('#cost').replaceChildren()
   for(const t of r.tasks_24h)el($('#tasks'),'p',t.mode+' · '+t.state+'　'+t.n+' 件')
   for(const u of r.usage_24h)el($('#cost'),'p',u.node+'　共执行 '+u.attempts+' 次，累计 '+Math.round(u.seconds)+' 槽位秒，估算费用 '+u.slot_cost_estimate)

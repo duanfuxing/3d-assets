@@ -111,6 +111,8 @@ def submit(
     asset=None,
     parent=None,
     name="道具",
+    description="",
+    fingerprint=None,
 ):
     signature = digest(json.dumps([source_hash, config], sort_keys=True).encode())
     scope = digest(json.dumps([signature, asset, parent]).encode())
@@ -169,8 +171,8 @@ def submit(
             asset = uid()
             original = store_source(asset)
             c.execute(
-                "INSERT INTO assets(id,tenant,name,original,digest) VALUES(%s,%s,%s,%s,%s)",
-                (asset, tenant, name, original, source_hash),
+                "INSERT INTO assets(id,tenant,name,original,digest,description,fingerprint) VALUES(%s,%s,%s,%s,%s,%s,%s)",
+                (asset, tenant, name, original, source_hash, description, fingerprint),
             )
             c.execute(
                 "UPDATE objects SET gc_after=NULL WHERE key=%s AND asset=%s",

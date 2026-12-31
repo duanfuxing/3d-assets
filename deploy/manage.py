@@ -53,6 +53,10 @@ def start(kind):
         "QUICK_CONCURRENCY",
         "FINE_CONCURRENCY",
     }
+    if kind in {"worker", "tagger"} and E.get("GPU_DEVICE"):
+        common["CUDA_VISIBLE_DEVICES"] = E["GPU_DEVICE"]
+        if kind == "worker":
+            common["GPU_DEVICE"] = E["GPU_DEVICE"]
     executable = sys.executable
     if kind == "tagger":
         args = ["asset_service.tagger"]
@@ -67,6 +71,7 @@ def start(kind):
                 "TAGGER_TOKEN",
                 "TAGGER_API_URL",
                 "TAGGER_DEVICE",
+                "TAGGER_PRECISION",
                 "TAGGER_ROOT",
                 "TAGGER_IDLE_SECONDS",
             }
@@ -130,6 +135,7 @@ def start(kind):
                 "NODES_JSON",
                 "ALERT_WEBHOOK",
                 "SERVICE_PROVIDER",
+                "TAGGER_USE_SOURCE",
                 "TAGGER_TOKEN",
             )
         )

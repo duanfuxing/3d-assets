@@ -16,13 +16,16 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from asset_service.semantic import CATALOG, PREFIX, digest
-from asset_service.tagger import MODEL
+from asset_service.tagger import Vision, model_name
 from asset_service.public_labels import FIELDS, validate
 
 PROMPT = """为白模道具编写中文检索词。参考英文名称和目录信息识别准确具体物品，结合图片判断形状。严格只返回一个由7个简体中文字符串组成的JSON数组，依次是具体品名、同义别称、可见外形、具体用途、典型场景、人物动作、行业。每项只能写一个短词，不超过8个字。别称不确定时重复品名。不要猜测颜色、品牌、材质或添加关联物。
 例如 ["螺丝刀","起子","十字刀头","拧螺丝","维修车间","旋拧","维修"]
 英文名："""
-REV = hashlib.sha256((MODEL + "v2" + PROMPT).encode()).hexdigest()[:16]
+
+
+def revision(name):
+    return hashlib.sha256((name + "v2" + PROMPT).encode()).hexdigest()[:16]
 
 
 def description(row):
@@ -43,22 +46,14 @@ def thumbnail(root, row):
         ).convert("RGB")
 
 
-def generate(root, rows, batch, device, directory):
+def generate(root, rows, batch, device, directory, precision):
     import torch
-    from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
 
     if device == "cuda" and torch.cuda.mem_get_info()[0] < 14 * 1024**3:
         raise RuntimeError("need idle GPU for public indexing")
-    path = Path(os.getenv("TAGGER_ROOT") or "var/tagger/models") / MODEL
-    proc = AutoProcessor.from_pretrained(path, local_files_only=True, use_fast=True)
+    vision = Vision(device, precision)
+    proc, model = vision.load()
     proc.tokenizer.padding_side = "left"
-    model = (
-        Qwen3VLForConditionalGeneration.from_pretrained(
-            path, dtype=torch.bfloat16, local_files_only=True, use_safetensors=True
-        )
-        .eval()
-        .to(device)
-    )
     start = time.monotonic()
     for i in range(0, len(rows), batch):
         group = rows[i : i + batch]
@@ -205,7 +200,7 @@ def parse(key, text):
     return result
 
 
-def export(catalog, directory, output):
+def export(catalog, directory, output, name):
     items = {}
     for row in catalog["items"]:
         key = row["id"]
@@ -216,8 +211,8 @@ def export(catalog, directory, output):
     header = dict(
         catalog=CATALOG,
         fields=FIELDS,
-        model=MODEL,
-        prompt=REV,
+        model=name,
+        prompt=revision(name),
         credit=catalog["credit"],
         original=catalog["original"],
         source=catalog["source"],
@@ -256,23 +251,31 @@ def main():
     )
     p.add_argument("--batch", type=int, default=32)
     p.add_argument("--limit", type=int, default=0)
-    p.add_argument("--device", choices=["cpu", "cuda"], default="cuda")
+    p.add_argument(
+        "--device", choices=["cpu", "cuda"], default=os.getenv("TAGGER_DEVICE", "cuda")
+    )
+    p.add_argument(
+        "--precision",
+        choices=["bf16", "fp8"],
+        default=os.getenv("TAGGER_PRECISION", "bf16"),
+    )
     args = p.parse_args()
     if not 1 <= args.batch <= 128 or args.limit < 0:
         p.error("invalid batch or limit")
+    name = model_name(args.precision, "cuda" if args.export else args.device)
     file = args.root / "catalog.json"
     if digest(file) != CATALOG:
         raise ValueError("wrong catalog")
     catalog = json.loads(file.read_bytes())
     if catalog["keyPrefix"] != PREFIX:
         raise ValueError("wrong prefix")
-    directory = args.root / "labels-work" / (CATALOG[:12] + "-" + REV)
+    directory = args.root / "labels-work" / (CATALOG[:12] + "-" + revision(name))
     directory.mkdir(parents=True, exist_ok=True)
     print(directory, flush=True)
     with (directory / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.export:
-            export(catalog, directory, args.export)
+            export(catalog, directory, args.export, name)
             return
         rows = [
             r
@@ -287,6 +290,7 @@ def main():
                 args.batch,
                 args.device,
                 directory,
+                args.precision,
             )
 
 

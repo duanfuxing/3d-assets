@@ -86,3 +86,15 @@ CREATE TABLE IF NOT EXISTS asset_tagging(
 );
 CREATE INDEX IF NOT EXISTS asset_tagging_pending ON asset_tagging(due) WHERE state='queued';
 CREATE INDEX IF NOT EXISTS asset_tagging_leases ON asset_tagging(expires) WHERE state='running';
+
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS description text NOT NULL DEFAULT '';
+ALTER TABLE assets ADD COLUMN IF NOT EXISTS fingerprint bytea;
+CREATE TABLE IF NOT EXISTS discovery_daily(
+ day date NOT NULL DEFAULT CURRENT_DATE, tenant text NOT NULL, channel text NOT NULL,
+ outcome text NOT NULL, hits bigint NOT NULL DEFAULT 1,
+ PRIMARY KEY(day,tenant,channel,outcome)
+);
+ALTER TABLE asset_tagging ADD COLUMN IF NOT EXISTS reference_used boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS tagger_status(
+ id text PRIMARY KEY, seen timestamptz NOT NULL DEFAULT now(), telemetry jsonb NOT NULL
+);

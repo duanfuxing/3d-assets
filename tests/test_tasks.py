@@ -254,6 +254,15 @@ def test_encrypted_sources(monkeypatch):
     public = location("main", d.uid(), d.uid(), "model.glb")
     s.put(public, body)
     assert objects[public] == body
+    s.base = s.cdn = "https://example.org"
+    artifact = location("source", d.uid(), d.uid(), "model.glb")
+    original = location("source", d.uid(), "source", "original.png")
+    s.put(artifact, body)
+    s.put(original, body)
+    assert objects[artifact] == body and s.url(artifact).endswith(artifact)
+    assert objects[original] != body and s.get(original) == body
+    with pytest.raises(ValueError):
+        s.url(original)
 
 
 def test_node_acl_and_fairness(monkeypatch):

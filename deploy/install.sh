@@ -6,7 +6,19 @@ umask 077
 role=${1:?api, worker, tagger or backup}
 case "$role" in api|worker|tagger|backup) ;; *) exit 2 ;; esac
 python=${PYTHON:-python3.12}
+if [[ -z "${PYTHON:-}" ]] && ! command -v "$python" >/dev/null && [[ -x /root/miniconda3/bin/python3.12 ]]; then
+    python=/root/miniconda3/bin/python3.12
+fi
+"$python" -c 'import sys
+if sys.version_info[:2] != (3, 12):
+    raise SystemExit("Set PYTHON to Python 3.12")'
 if [[ "$role" == tagger ]]; then
+    case "${TAGGER_DEVICE:-cpu}" in cpu|cuda) ;; *) echo "Invalid TAGGER_DEVICE" >&2; exit 2 ;; esac
+    case "${TAGGER_PRECISION:-bf16}" in fp8|bf16) ;; *) echo "Invalid TAGGER_PRECISION" >&2; exit 2 ;; esac
+    if [[ "${TAGGER_PRECISION:-bf16}" == fp8 && "${TAGGER_DEVICE:-cpu}" != cuda ]]; then
+        echo 'Set TAGGER_DEVICE=cuda for FP8' >&2
+        exit 2
+    fi
     v=var/tagger/venv
     options=()
     if [[ "${USE_SYSTEM_TORCH:-0}" == 1 ]]; then options+=(--system-site-packages); fi
@@ -18,7 +30,8 @@ if [[ "$role" == tagger ]]; then
         "${pip[@]}" install torch==2.5.1 torchvision==0.20.1 --index-url "https://download.pytorch.org/whl/$index"
     fi
     "${pip[@]}" install -r deploy/tagger.txt
-    "$v/bin/python" -c 'import torch, torchvision; from transformers import Qwen3VLForConditionalGeneration, AutoProcessor'
+    "${pip[@]}" check
+    "$v/bin/python" -c 'import accelerate, torch, torchvision; from transformers import Qwen3VLForConditionalGeneration, AutoProcessor'
     "$v/bin/python" scripts/download_tagger.py
     bash deploy/systemd.sh tagger
     exit 0

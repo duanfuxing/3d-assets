@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from . import db as d
 from . import discovery, tagging
+from .settings import api_settings
 from . import operations as ops
 from . import principals as acl
 from .geometry import (
@@ -111,10 +112,17 @@ def track(key, asset, attempt=None):
         )
 
 
+GC_BATCH = 16
+
+
 def gc():
+    removed = 0
     with d.db() as c:
-        rows = c.execute("""SELECT key FROM objects WHERE removed IS NULL AND gc_after<now()
-        ORDER BY gc_after LIMIT 16 FOR UPDATE SKIP LOCKED""").fetchall()
+        rows = c.execute(
+            """SELECT key FROM objects WHERE removed IS NULL AND gc_after<now()
+        ORDER BY gc_after LIMIT %s FOR UPDATE SKIP LOCKED""",
+            (GC_BATCH,),
+        ).fetchall()
         for v in rows:
             try:
                 store().remove(v["key"])
@@ -126,14 +134,19 @@ def gc():
                 )
                 continue
             c.execute("UPDATE objects SET removed=now() WHERE key=%s", (v["key"],))
+            removed += 1
         c.execute("""UPDATE assets SET purged=now() WHERE deleted IS NOT NULL AND purged IS NULL
           AND NOT EXISTS(SELECT FROM objects WHERE objects.asset=assets.id AND removed IS NULL)""")
+    return removed
 
 
 def collect(stop):
-    while not stop.wait(15):
+    delay = 15
+    while not stop.wait(delay):
+        delay = 15
         try:
-            gc()
+            if gc() == GC_BATCH:
+                delay = 0.5
         except Exception as exc:
             log.error("object cleanup %s", type(exc).__name__)
 
@@ -149,18 +162,7 @@ def maintain(stop):
 @asynccontextmanager
 async def lifespan(app):
     acl.validate()
-    if E.get("GEOMETRY_PROFILE", "full") not in ("full", "legacy"):
-        raise RuntimeError("invalid GEOMETRY_PROFILE")
-    if [
-        int(E[k])
-        for k in (
-            "QUICK_STEPS",
-            "FINE_STEPS",
-            "QUICK_RESOLUTION",
-            "FINE_RESOLUTION",
-        )
-    ] != [5, 15, 128, 256]:
-        raise RuntimeError("configuration differs from active HY3D backend")
+    api_settings()
     d.migrate()
     store()
     discovery.library()
@@ -336,6 +338,7 @@ def create(
     name: str = Form("道具", max_length=100),
     tenant=Depends(client),
     idempotency_key: str = Header("", max_length=128),
+    description: str = Form("", max_length=300),
 ):
     admit(tenant)
     data = image.file.read()
@@ -359,6 +362,8 @@ def create(
         d.digest(data),
         upload,
         name=name,
+        description=description.strip(),
+        fingerprint=discovery.fingerprint(im),
     )
 
 
@@ -433,15 +438,15 @@ def refine(
 def page(table, tenant, cursor, limit, query, mode=None):
     limit = max(1, min(100, limit))
     condition = (
-        """ AND deleted IS NULL AND (name ILIKE %s OR EXISTS (
+        """ AND deleted IS NULL AND (name ILIKE %s OR description ILIKE %s OR EXISTS (
           SELECT 1 FROM unnest(assets.tags) AS t WHERE t ILIKE %s)
           OR EXISTS (SELECT 1 FROM asset_tagging j,unnest(j.keywords) AS w
-          WHERE j.version=assets.preferred AND j.state='completed' AND w ILIKE %s))"""
+          WHERE j.version=assets.preferred AND j.labels IS NOT NULL AND w ILIKE %s))"""
         if table == "assets"
         else " AND (state=%s OR %s='') AND EXISTS(SELECT 1 FROM assets WHERE assets.id=tasks.asset AND deleted IS NULL)"
     )
     params = (
-        [tenant] + ["%" + query + "%"] * 3
+        [tenant] + ["%" + query + "%"] * 4
         if table == "assets"
         else [tenant, query, query]
     )
@@ -472,7 +477,10 @@ def page(table, tenant, cursor, limit, query, mode=None):
         "items": [
             view(r) | {"name": r["name"]}
             if table == "tasks"
-            else {k: r[k] for k in ("id", "name", "preferred", "created", "tags")}
+            else {
+                k: r[k]
+                for k in ("id", "name", "preferred", "created", "tags", "description")
+            }
             for r in rows[:limit]
         ],
         "next": rows[limit - 1]["id"] if len(rows) > limit else None,
@@ -512,6 +520,7 @@ def asset(key: str, tenant=Depends(client)):
         "asset_id": key,
         "name": a["name"],
         "tags": a["tags"],
+        "description": a["description"],
         "preferred": a["preferred"],
         "tagging": tag_status,
         "versions": versions,
@@ -540,7 +549,10 @@ def delete(key: str, tenant=Depends(client)):
             "DELETE FROM asset_tagging WHERE version IN (SELECT id FROM versions WHERE asset=%s)",
             (key,),
         )
-        c.execute("UPDATE assets SET deleted=now() WHERE id=%s", (key,))
+        c.execute(
+            "UPDATE assets SET deleted=now(),fingerprint=NULL,description='' WHERE id=%s",
+            (key,),
+        )
         c.execute(
             "UPDATE objects SET gc_after=now() WHERE asset=%s AND removed IS NULL",
             (key,),
@@ -835,6 +847,7 @@ app.include_router(tagging.router(client, lambda: store(), admit))
 class Labels(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     tags: list[str] = Field(max_length=12)
+    description: str | None = Field(default=None, max_length=300)
 
 
 @app.patch("/v1/assets/{key}")
@@ -846,10 +859,11 @@ def update_asset(key: str, labels: Labels, tenant=Depends(client)):
     with d.db() as c:
         d.owned(c, "assets", tenant, key, True)
         c.execute(
-            "UPDATE assets SET name=%s,tags=%s WHERE id=%s",
+            "UPDATE assets SET name=%s,tags=%s,description=COALESCE(%s,description) WHERE id=%s",
             (
                 labels.name.strip(),
                 list(dict.fromkeys(s.strip() for s in labels.tags)),
+                labels.description.strip() if labels.description is not None else None,
                 key,
             ),
         )

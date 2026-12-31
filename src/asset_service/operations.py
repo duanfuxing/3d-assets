@@ -69,6 +69,12 @@ def report():
     nodes = acl.nodes()
     with d.db() as c:
         tag_counts = tagging.counts(c)
+        taggers = c.execute("""SELECT id,seen,telemetry,seen>now()-interval '120 seconds' AS online
+            FROM tagger_status ORDER BY seen DESC LIMIT 25""").fetchall()
+        label_errors = c.execute("""SELECT error,count(*) AS n FROM asset_tagging
+            WHERE state='failed' GROUP BY error""").fetchall()
+        searches = c.execute("""SELECT channel,outcome,sum(hits)::bigint AS n FROM discovery_daily
+            WHERE day=CURRENT_DATE GROUP BY channel,outcome ORDER BY channel,outcome""").fetchall()
         tag_overdue = d.one(
             c,
             """SELECT count(*) n FROM asset_tagging WHERE
@@ -103,6 +109,15 @@ def report():
             "SELECT count(*) n FROM tasks WHERE state='failed' AND finished>now()-interval '5 minutes'",
         )["n"]
     alerts = []
+    if tag_counts["failed"]:
+        alerts.append("tagging_failed")
+    if (
+        tagging.enabled()
+        and tag_counts["queued"]
+        and not tag_counts["running"]
+        and not any(t["online"] for t in taggers)
+    ):
+        alerts.append("tagger_offline")
     if tag_overdue:
         alerts.append("tagging_delayed")
     if overdue:
@@ -146,6 +161,9 @@ def report():
         usage_24h=usage,
         tasks_24h=tasks,
         tagging=tag_counts,
+        taggers=taggers,
+        tag_errors=label_errors,
+        discovery_today=searches,
         alerts=alerts,
         undelivered=failed,
     )
@@ -172,8 +190,13 @@ def notify(alerts):
 def loop(stop):
     check = time.monotonic() + 45
     last = []
+    prune = 0
     while not stop.is_set():
         try:
+            if time.monotonic() >= prune:
+                prune = time.monotonic() + 3600
+                with d.db() as c:
+                    c.execute("DELETE FROM discovery_daily WHERE day<CURRENT_DATE-29")
             if time.monotonic() >= check:
                 check = time.monotonic() + 30
                 try:

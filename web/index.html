@@ -40,6 +40,7 @@ summary{cursor:pointer;font-size:16px;font-weight:650;margin:8px 0}#assets{displ
 <input id="file" multiple name="image" type="file" accept="image/png,image/jpeg,image/webp" required>
 <small>可多选，PNG、JPEG 或 WebP，每张最大 10 MiB。建议使用单件、背景简单的道具。</small>
 <label>道具名称<input name="name" value="新道具" maxlength="100" required></label>
+<label>物品描述（可选）<input name="description" maxlength="300" placeholder="例如，有壶嘴和弧形手柄的烧水壶"></label>
 <label>生成模式<select id="mode" name="mode" required></select></label>
 <div class="row"><label>高度（米）<input type="number" name="height_m" min=".01" max="100" step=".01" value="1" required></label><label>种子<input name="seed" type="number" value="42" min="0" max="2147483647" required></label></div>
 <small>生成的模型、预览和元数据可通过链接公开读取。</small>
@@ -61,9 +62,12 @@ summary{cursor:pointer;font-size:16px;font-weight:650;margin:8px 0}#assets{displ
 <nav><span id="info">拖动旋转 · 滚轮缩放</span><article><button hidden id="refine" class="blue">生成精细版</button><button hidden id="hd" class="blue">生成高清版</button><a id="save" hidden>下载 GLB</a></article></nav>
 <img hidden id="strip" alt="四个方向的预览">
 <article id="links"></article>
-<div id="tagPanel" hidden style="overflow-wrap:anywhere"><nav><b id="tagHeading">首选版本 · 自动标签</b><small id="tagState" role="status"></small><button id="tagAction" hidden>补充打标</button></nav>
-<small>视觉模型建议仅辅助搜索，不会修改手填名称和标签。</small><div id="autoLabels"></div></div>
-<form id="edit" hidden><input id="assetName" aria-label="名称" maxlength="100" required><input id="tags" aria-label="标签" placeholder="标签，逗号分隔"><button>保存</button><button id="remove" type="button">删除资产</button></form>
+<div id="tagPanel" hidden style="overflow-wrap:anywhere"><nav><b id="tagHeading">首选版本 · 自动标签</b><small id="tagState" role="status"></small><button id="correct" hidden>纠正标签</button><button id="tagAction" hidden>补充打标</button></nav>
+<small>视觉模型建议仅辅助搜索，不会修改手填名称和标签。</small><div id="autoLabels"></div>
+<form id="correction" hidden><div id="labelFields" style="display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))"></div>
+<small>每组最多 8 个词，逗号分隔。保存后此版本保留人工校正，批量重标会跳过它。</small>
+<nav><button class="blue">保存校正</button><button type="button" id="leaveCorrection">取消</button></nav></form></div>
+<form id="edit" hidden><input id="assetName" aria-label="名称" maxlength="100" required><input id="editDescription" aria-label="描述" placeholder="物品描述" maxlength="300"><input id="tags" aria-label="标签" placeholder="标签，逗号分隔"><button>保存</button><button id="remove" type="button">删除资产</button></form>
 </section>
 </main>
 <script type="module">
@@ -74,7 +78,7 @@ let key='',selected='',timer,blob,versionId='',modes=[]
 const versionLabel=v=>labels[v.mode]+'版'+(v.manifest.config.faces===8000?' · 旧版减面':'')
 customElements.whenDefined('model-viewer').then(()=>{customElements.get('model-viewer').modelCacheSize=1})
 async function api(path,method='GET',body){
- const res=await fetch('/v1/'+path,{method,body,headers:{...(method==='PATCH'?{'Content-Type':'application/json'}:{}),Authorization:'Bearer '+key}})
+ const res=await fetch('/v1/'+path,{method,body,headers:{...(['PATCH','PUT'].includes(method)?{'Content-Type':'application/json'}:{}),Authorization:'Bearer '+key}})
  if(!res.ok)throw Error(res.status===401?'密钥无效，请重新输入':(await res.json()).code||'请求失败')
  return path.endsWith('.glb')?res.blob():res.json()
 }
@@ -107,8 +111,32 @@ function displayTagging(id,job,publicItem=false){
  $('tagHeading').textContent=publicItem?'公共道具 · 自动标签':'首选版本 · 自动标签'
  $('tagPanel').hidden=false
  $('tagState').textContent=({queued:job.attempts?'等待重试':'排队中',running:'识别中',completed:'已完成',failed:'未成功',not_queued:'未打标'})[job.state]||job.state
- $('tagAction').hidden=!job.enabled||!['failed','not_queued'].includes(job.state)
- $('tagAction').textContent=job.state==='failed'?'重试打标':'补充打标'
+ const manual=job.model==='manual/v1'
+ if(manual)$('tagHeading').textContent='首选版本 · 人工校正'
+ else if(job.state==='completed'&&job.model)$('tagState').textContent+=' · '+job.model+(job.reference_used?' · 含参考图':'')
+ $('tagAction').hidden=publicItem||manual||!job.enabled||!['failed','not_queued','completed'].includes(job.state)
+ $('tagAction').textContent=job.state==='completed'?'重新打标':job.state==='failed'?'重试打标':'补充打标'
+ $('correction').hidden=true
+ $('correct').hidden=publicItem||!job.labels||['queued','running'].includes(job.state)
+ $('correct').onclick=()=>{
+  $('labelFields').replaceChildren()
+  for(const [k,label] of Object.entries(fields)){
+   const row=document.createElement('label'),input=document.createElement('input')
+   row.textContent=label;input.name=k
+   const v=job.labels[k]
+   input.value=Array.isArray(v)?v.join('，'):v
+   input.required=!Array.isArray(v);input.maxLength=input.required?32:263
+   row.append(input);$('labelFields').append(row)
+  }
+  $('correction').hidden=false
+ }
+ $('leaveCorrection').onclick=()=>$('correction').hidden=true
+ action('correction',async()=>{
+  const values=Object.fromEntries(new FormData($('correction')))
+  for(const k in values)if(Array.isArray(job.labels[k]))values[k]=values[k].split(/[,，、]/).map(w=>w.trim()).filter(Boolean)
+  const res=await api('assets/'+id+'/tagging','PUT',JSON.stringify({version:job.version,labels:values}))
+  if(seq===tagSeq)displayTagging(id,res)
+ },'onsubmit')
  $('autoLabels').replaceChildren()
  if(job.labels){
   for(const [k,label] of Object.entries(fields)){
@@ -131,12 +159,12 @@ function displayTagging(id,job,publicItem=false){
 }
 action('tagAction',async()=>{
  const id=active
- const job=await api('assets/'+id+'/tagging','POST')
+ const job=await api('assets/'+id+'/tagging?force=true','POST')
  if(active===id)displayTagging(id,job)
 })
 async function show(a,v){
  active=a.asset_id;displayTagging(active,a.tagging)
- $('edit').hidden=false;$('assetName').value=a.name;$('tags').value=a.tags.join(', ')
+ $('edit').hidden=false;$('assetName').value=a.name;$('editDescription').value=a.description||'';$('tags').value=a.tags.join(', ')
  $('title').textContent=a.name+' · '+versionLabel(v)
  $('versions').replaceChildren()
  for(const x of a.versions)button('versions',versionLabel(x),()=>show(a,x),x.id===v.id)
@@ -288,7 +316,7 @@ async function library(cursor=''){
 action('find',()=>library())
 action('more',()=>library(next))
 action('edit',async()=>{
- const a=await api('assets/'+active,'PATCH',JSON.stringify({name:$('assetName').value,tags:$('tags').value.split(/[,，]/).map(s=>s.trim()).filter(Boolean)}))
+ const a=await api('assets/'+active,'PATCH',JSON.stringify({name:$('assetName').value,description:$('editDescription').value,tags:$('tags').value.split(/[,，]/).map(s=>s.trim()).filter(Boolean)}))
  await show(a,a.versions.find(v=>v.id===versionId)||a.versions[0]);await historyList()
 },'onsubmit')
 action('remove',async()=>{

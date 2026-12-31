@@ -69,11 +69,13 @@ def prepared(role):
             if not E.get(key):
                 raise SystemExit("missing " + key)
 
+    if role in {"worker", "tagger"} and E.get("GPU_DEVICE"):
+        E.setdefault("CUDA_VISIBLE_DEVICES", E["GPU_DEVICE"])
     if role == "backup":
         require("DATABASE_URL", "BACKUP_DIR", "BACKUP_KEY_HEX")
         return [sys.executable, "deploy/backup.py"]
     if role == "tagger":
-        from asset_service.tagger import endpoint, MODEL
+        from asset_service.tagger import endpoint, model_name
 
         require("TAGGER_TOKEN", "TAGGER_API_URL")
         endpoint(E["TAGGER_API_URL"])
@@ -84,9 +86,16 @@ def prepared(role):
             raise SystemExit("invalid tagger configuration")
         if not 0 <= int(E.get("TAGGER_IDLE_SECONDS", "30")) <= 3600:
             raise SystemExit("invalid TAGGER_IDLE_SECONDS")
-        root = Path(E.get("TAGGER_ROOT") or "var/tagger/models") / MODEL
+        root = Path(E.get("TAGGER_ROOT") or "var/tagger/models") / model_name()
         if not (root / "model.safetensors.index.json").is_file():
             raise SystemExit("run deploy/install.sh tagger")
+        if "--check" in sys.argv:
+            subprocess.run(
+                [sys.executable, "scripts/download_tagger.py", "--verify"], check=True
+            )
+            from asset_service.tagger import Vision
+
+            Vision()
         E["OMP_NUM_THREADS"] = "8"
         return [sys.executable, "-m", "asset_service.tagger"]
     runtime = Path(E["ASSET_RUNTIME"])
@@ -99,8 +108,15 @@ def prepared(role):
             require("API_KEY")
         if not E.get("NODES_JSON"):
             require("WORKER_TOKEN")
+        from asset_service.settings import api_settings
+
         principals.validate()
+        api_settings()
         Store()
+        if "--check" in sys.argv:
+            from asset_service.discovery import library
+
+            library()
         args = [
             sys.executable,
             "-m",
@@ -119,17 +135,32 @@ def prepared(role):
         ]
         if E.get("TLS_CERT") or E.get("TLS_KEY"):
             require("TLS_CERT", "TLS_KEY")
+            if "--check" in sys.argv:
+                import ssl
+
+                ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(
+                    E["TLS_CERT"], E["TLS_KEY"]
+                )
             args += ["--ssl-certfile", E["TLS_CERT"], "--ssl-keyfile", E["TLS_KEY"]]
         elif E["API_HOST"] not in ("127.0.0.1", "::1"):
             raise SystemExit("public binding requires TLS")
         component = "model-viewer.min.js"
         expected = "8367184a607fbe07a78b650c0d359e5ebbd96f7e2b22f95f761f559b63430386"
     elif role == "worker":
+        from asset_service.settings import service_url
+
         require("WORKER_API_URL", "WORKER_TOKEN")
+        service_url(E["WORKER_API_URL"])
+        if (
+            int(E["TASK_HEARTBEAT_SECONDS"]) <= 0
+            or int(E["HY3D_REQUEST_TIMEOUT_SECONDS"]) <= 0
+        ):
+            raise SystemExit("invalid heartbeat or request timeout")
         if not E.get("HY3D_ENGINE_ROOT") and not E.get("HY3D_INTERNAL_URL"):
             E["HY3D_ENGINE_ROOT"] = str(ROOT / "var/engine")
         if not E.get("HY3D_ENGINE_ROOT"):
             require("HY3D_INTERNAL_URL", "HY3D_API_TOKEN")
+            service_url(E["HY3D_INTERNAL_URL"], legacy=True)
         elif not (Path(E["HY3D_ENGINE_ROOT"]) / "engine.py").is_file():
             from asset_service.weights import select, verify
 
@@ -178,6 +209,8 @@ def child_env(role):
     if role == "api":
         keys = shared | {
             "DATABASE_URL",
+            "PGSSLMODE",
+            "PGSSLROOTCERT",
             "REDIS_URL",
             "REDIS_PREFIX",
             "CLIENTS_JSON",
@@ -192,6 +225,7 @@ def child_env(role):
             "GEOMETRY_PROFILE",
             "LIBRARY_ORIGIN",
             "TAGGER_TOKEN",
+            "TAGGER_USE_SOURCE",
             "SEARCH_ROOT",
             "MAX_IMAGE_PIXELS",
             "MAX_UPLOAD_BYTES",
@@ -206,6 +240,7 @@ def child_env(role):
             "TAGGER_TOKEN",
             "TAGGER_API_URL",
             "TAGGER_DEVICE",
+            "TAGGER_PRECISION",
             "TAGGER_ROOT",
             "TAGGER_IDLE_SECONDS",
             "CUDA_VISIBLE_DEVICES",
